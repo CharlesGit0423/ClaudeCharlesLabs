@@ -7,6 +7,8 @@ import IndexLevelChart from "@/components/charts/IndexLevelChart";
 import SectorReturnBar from "@/components/charts/SectorReturnBar";
 import CapChangeTreemap from "@/components/charts/CapChangeTreemap";
 
+export const metadata = { title: "Dashboard | S&P 500 Analyst" };
+
 export default function DashboardPage() {
   const constituents = getConstituents();
   const weighted = computeWeights(constituents);
