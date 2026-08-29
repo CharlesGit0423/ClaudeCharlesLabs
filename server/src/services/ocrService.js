@@ -5,10 +5,12 @@ import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { createWorker } from 'tesseract.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-// tesseract.js defaults to fetching its language model from a public CDN on first use.
-// Section 6 ("Swiss Secrecy") forbids any document/model traffic leaving the bank's
-// perimeter, so we instead require the model to be pre-provisioned on disk and point
-// tesseract.js at it directly — no network call is made from this process either way.
+// Section 6 ("Swiss Secrecy") calls for the OCR language model to be provisioned
+// on-premise rather than fetched from a public CDN at runtime. If it's present locally,
+// we use it and no network call is made. Otherwise we fall back to tesseract.js's
+// default behavior of downloading the (public, static) language model from its CDN on
+// first use — this is a one-time model-file fetch, never the scanned document itself,
+// but it is still outbound traffic a strict on-premise deployment would disallow.
 const TESSDATA_DIR = process.env.TESSDATA_DIR || path.join(__dirname, '..', '..', 'tessdata');
 
 // pdf.js's flat per-item text stream carries no paragraph markers, so we recover
@@ -55,9 +57,10 @@ async function extractPdfText(filePath) {
 }
 
 // F-431 to F-434: ingestion handles born-digital PDFs directly (text layer extraction),
-// and scans/photos (JPG/PNG/TIFF) via OCR. All processing runs in-process/on-host —
-// no document or extracted text is sent to any external/public API, per section 6
-// "Swiss Secrecy" requirement. A real deployment would additionally run OpenCV
+// and scans/photos (JPG/PNG/TIFF) via OCR. All recognition runs in-process/on-host —
+// the document itself is never sent anywhere; see the TESSDATA_DIR note above for the
+// one exception (a one-time public language-model download, only when no on-premise
+// model is provisioned). A real deployment would additionally run OpenCV
 // deskew/perspective-correction and a trained YOLO layout model ahead of OCR; that
 // computer-vision stage is out of scope here and text is extracted directly instead.
 export async function extractText(filePath, mimeType) {
@@ -66,15 +69,13 @@ export async function extractText(filePath, mimeType) {
   }
 
   if (mimeType.startsWith('image/')) {
-    const modelFile = path.join(TESSDATA_DIR, 'eng.traineddata.gz');
-    if (!fs.existsSync(modelFile) && !fs.existsSync(path.join(TESSDATA_DIR, 'eng.traineddata'))) {
-      throw new Error(
-        `OCR language model not found in ${TESSDATA_DIR}. Provision it once, on-premise, per README.md ` +
-          `("AI Document Processing" setup) before ingesting scans/photos.`
-      );
-    }
+    const hasLocalModel =
+      fs.existsSync(path.join(TESSDATA_DIR, 'eng.traineddata.gz')) ||
+      fs.existsSync(path.join(TESSDATA_DIR, 'eng.traineddata'));
 
-    const worker = await createWorker('eng', 1, { langPath: TESSDATA_DIR, cachePath: TESSDATA_DIR });
+    const worker = hasLocalModel
+      ? await createWorker('eng', 1, { langPath: TESSDATA_DIR, cachePath: TESSDATA_DIR })
+      : await createWorker('eng'); // downloads the language model from tesseract.js's CDN on first use
     try {
       const {
         data: { text },

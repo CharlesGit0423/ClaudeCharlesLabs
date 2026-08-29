@@ -31,18 +31,23 @@ npm run dev
 Open http://localhost:5173. The SQLite database and `uploads/` are created on first run
 and are gitignored — safe to delete either to reset all demo data.
 
-### Enabling OCR for scanned images (optional)
+### OCR for scanned images
 
-The PDF path (born-digital templates and returned PDFs) works out of the box. Scanned
-photos (JPG/PNG/TIFF) go through `tesseract.js`, which needs its English language model
-present on disk at `server/tessdata/eng.traineddata.gz`. This is a deliberate departure
-from tesseract.js's default behavior of fetching that file from a public CDN at
-runtime — the spec's "Swiss Secrecy" requirement (section 6) forbids any document or
-model traffic leaving the bank's perimeter, so the model must be provisioned locally
-ahead of time instead. Download it once from an approved internal mirror (or, in an
-unrestricted environment, from `https://github.com/naptha/tessdata/raw/gh-pages/4.0.0_best/eng.traineddata.gz`)
-and place it at that path. Without it, uploading an image returns a clear 400 error
-rather than attempting any network call.
+The PDF path (born-digital templates and returned PDFs) works out of the box with no
+setup. Scanned photos (JPG/PNG/TIFF) go through `tesseract.js`, which needs an English
+language model:
+
+- **On-premise mode (spec-compliant):** place the model at
+  `server/tessdata/eng.traineddata.gz` (download once from an approved internal mirror,
+  or — outside a restricted environment — from
+  `https://github.com/naptha/tessdata/raw/gh-pages/4.0.0_best/eng.traineddata.gz`). If
+  present, it's used directly and no network call is made at OCR time.
+- **Default mode (simpler, needs internet):** if that file isn't present, `tesseract.js`
+  automatically downloads the model from its public CDN the first time an image is OCR'd
+  and caches it locally after that. This is only a one-time fetch of the (public, static)
+  language dictionary — the scanned document itself is never sent anywhere — but it is
+  still outbound traffic that the spec's "Swiss Secrecy" requirement (section 6) would
+  disallow in a real deployment, where the on-premise mode above should be used instead.
 
 ## Walkthrough
 
