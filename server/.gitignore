@@ -1,0 +1,8 @@
+node_modules/
+dco-dvp.sqlite3
+dco-dvp.sqlite3-shm
+dco-dvp.sqlite3-wal
+uploads/*
+!uploads/.gitkeep
+tessdata/*
+!tessdata/.gitkeep

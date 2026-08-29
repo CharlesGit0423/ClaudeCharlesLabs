@@ -1,0 +1,20 @@
+{
+  "name": "dco-dvp-server",
+  "version": "1.0.0",
+  "description": "DCO-DVP backend: onboarding checklist, template repository, OCR ingestion, redline comparison, e-sign, audit log.",
+  "type": "module",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "dev": "node --watch src/index.js"
+  },
+  "dependencies": {
+    "better-sqlite3": "^11.3.0",
+    "cors": "^2.8.5",
+    "express": "^4.21.0",
+    "fast-levenshtein": "^3.0.0",
+    "multer": "^2.0.0",
+    "pdfjs-dist": "^4.10.38",
+    "tesseract.js": "^5.1.1"
+  }
+}
