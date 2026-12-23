@@ -1,0 +1,47 @@
+import { StrictMode, useCallback, useEffect, useRef, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { Link, Route, Switch, useLocation } from 'wouter';
+import { api, authEvents, post } from './api';
+import { Lock, OfflineCapture, ReminderLink, ResetPassword, ResetPin, SignIn } from './auth';
+import { Home, Import, Transactions } from './money';
+import { Copilot, Plans, Radar, Settings, Wealth } from './more';
+import { Icon, MeCtx, Toast, type Me } from './ui';
+import './style.css';
+
+const NAV = [['/', 'Home', 'home', 1], ['/transactions', 'Transactions', 'list', 1], ['/import', 'Import', 'upload', 1], ['/plans', 'Plans', 'cycle', 0], ['/radar', 'Bill radar', 'bell', 0], ['/wealth', 'Wealth', 'wealth', 1], ['/ask', 'Ask', 'chat', 0], ['/settings', 'Settings', 'cog', 0]] as const;
+const IDLE_MS = 15 * 60e3;
+
+function App() {
+  const [me, setMe] = useState<Me | null | 'offline' | undefined>(), [loc, go] = useLocation(), [t, setT] = useState<{ m: string; undo?: () => void } | null>(null), timer = useRef<any>(0), last = useRef(Date.now());
+  const toast = useCallback((m: string, undo?: () => void) => { clearTimeout(timer.current); setT({ m, undo }); timer.current = setTimeout(() => setT(null), undo ? 7000 : 4000); }, []);
+  const check = useCallback(() => { api<Me>('GET', '/auth/me', undefined, true).then((m) => { localStorage.setItem('uid', m.id); setMe(m); }, (e) => setMe((o) => e.status === 401 ? null : e.status === 0 ? (o && o !== 'offline' ? o : 'offline') : o === undefined ? null : o)); }, []);
+  useEffect(() => {
+    check(); authEvents.addEventListener('change', check);
+    const seen = () => { last.current = Date.now(); }, back = () => { if (document.visibilityState === 'visible') check(); };
+    for (const e of ['pointerdown', 'keydown']) addEventListener(e, seen); document.addEventListener('visibilitychange', back);
+    return () => { authEvents.removeEventListener('change', check); for (const e of ['pointerdown', 'keydown']) removeEventListener(e, seen); document.removeEventListener('visibilitychange', back); };
+  }, []);
+  const live = me && me !== 'offline' && !me.locked && me.hasPin;
+  useEffect(() => { if (!live) return; const i = setInterval(() => { if (Date.now() - last.current > IDLE_MS) { setMe({ ...(me as Me), locked: true }); post('/auth/lock').catch(() => {}); } }, 15e3); return () => clearInterval(i); }, [live]);
+  useEffect(() => { document.querySelector('main')?.scrollIntoView?.(); }, [loc]);
+
+  const page = () => {
+    if (loc === '/reminder') return <ReminderLink />;
+    if (loc === '/reset-password') return <ResetPassword onDone={check} />;
+    if (loc === '/reset-pin') return <ResetPin onDone={check} />;
+    if (me === undefined) return null;
+    if (me === 'offline') return <OfflineCapture retry={check} />;
+    if (!me) return <SignIn onDone={check} />;
+    if (me.locked) return <Lock me={me} onDone={check} />;
+    return <MeCtx.Provider value={{ me, refresh: check }}><div className="shell"><nav aria-label="Main"><div className="brand">{me.household}<small>{me.name}</small></div>{NAV.map(([h, l, i, major]) => <Link key={h} href={h} className={`${loc === h ? 'on' : ''}${major ? '' : ' minor'}`} aria-current={loc === h ? 'page' : undefined}><Icon n={i} />{l}</Link>)}<Link href="/more" className={`only-m ${loc === '/more' ? 'on' : ''}`}><Icon n="more" />More</Link></nav>
+      <main><Switch><Route path="/" component={Home} /><Route path="/transactions" component={Transactions} /><Route path="/import" component={Import} /><Route path="/plans" component={Plans} /><Route path="/radar" component={Radar} /><Route path="/wealth" component={Wealth} /><Route path="/ask" component={Copilot} /><Route path="/settings" component={Settings} />
+        <Route path="/more"><h1>More</h1><nav className="card more" aria-label="More">{NAV.filter((n) => !n[3]).map(([h, l, i]) => <Link key={h} href={h}><Icon n={i} />{l}</Link>)}</nav></Route><Route><h1>Page not found</h1><p><Link href="/">Go home</Link></p></Route></Switch></main></div></MeCtx.Provider>;
+  };
+  return <Toast.Provider value={toast}>{page()}{t && <div className="toast" role="status">{t.m}{t.undo && <button onClick={() => { t.undo!(); setT(null); }}>Undo</button>}</div>}</Toast.Provider>;
+}
+createRoot(document.getElementById('root')!).render(<StrictMode><App /></StrictMode>);
+
+if ('serviceWorker' in navigator && import.meta.env.PROD) navigator.serviceWorker.register('/sw.js').then(async () => {
+  const reg = await navigator.serviceWorker.ready; // keep this build's files for offline start
+  reg.active?.postMessage({ assets: [...document.querySelectorAll<HTMLElement>('script[src],link[rel=stylesheet]')].map((e) => e.getAttribute('src') ?? e.getAttribute('href')) });
+});

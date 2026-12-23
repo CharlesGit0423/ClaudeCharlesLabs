@@ -1,0 +1,56 @@
+import { createContext, useContext, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
+
+export const Toast = createContext<(m: string, undo?: () => void) => void>(() => {});
+export const useToast = () => useContext(Toast);
+export type Me = { id: string; name: string; email: string; role: 'admin' | 'member'; household: string; hasPin: boolean; hasBiometric: boolean; locked: boolean; today: string };
+export const MeCtx = createContext<{ me: Me; refresh: () => void }>(null as any);
+export const useMe = () => useContext(MeCtx);
+
+const PATHS: Record<string, string> = {
+  home: 'M3 11 12 4l9 7v9h-6v-6H9v6H3z', list: 'M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01', upload: 'M12 16V4M7 9l5-5 5 5M4 20h16', cycle: 'M4 9a8 8 0 0 1 14-3l2 2M20 4v4h-4M20 15a8 8 0 0 1-14 3l-2-2M4 20v-4h4', bell: 'M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 21h4',
+  wealth: 'M4 20V10M10 20V4M16 20v-7M21 20H3', chat: 'M4 5h16v11H9l-5 4z', cog: 'M4 7h10M18 7h2M4 17h2M10 17h10M16 4v6M8 14v6', lock: 'M6 11h12v9H6zM9 11V8a3 3 0 0 1 6 0v3', ok: 'M5 12l5 5 9-10', warn: 'M12 4 2.5 20h19zM12 10v4M12 17h.01', bad: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v6M12 16h.01', more: 'M5 12h.01M12 12h.01M19 12h.01',
+};
+export const Icon = ({ n }: { n: string }) => <svg className="icon" viewBox="0 0 24 24" aria-hidden="true"><path d={PATHS[n]} /></svg>;
+
+const STATUS = { good: 'ok', warn: 'warn', bad: 'bad', plain: '' } as const;
+export const Tag = ({ s = 'plain', children }: { s?: keyof typeof STATUS; children: ReactNode }) => <span className={`tag ${s}`}>{STATUS[s] && <Icon n={STATUS[s]} />}{children}</span>;
+export const Err = ({ children }: { children?: ReactNode }) => children ? <p className="err" role="alert">{children}</p> : null;
+export const Empty = ({ title, children }: { title: string; children?: ReactNode }) => <div className="empty"><strong>{title}</strong>{children && <p>{children}</p>}</div>;
+export const Section = ({ title, action, children, note }: { title: string; action?: ReactNode; note?: ReactNode; children: ReactNode }) => <section className="card"><header><div><h2>{title}</h2>{note && <p className="muted">{note}</p>}</div>{action}</header>{children}</section>;
+export const Meter = ({ value, label }: { value: number; label: string }) => <div className="meter" role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(value * 100)}><i style={{ width: `${Math.max(0, Math.min(1, value)) * 100}%` }} /></div>;
+
+export function Dialog({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => { ref.current?.showModal(); }, []);
+  return <dialog ref={ref} onClose={onClose} onClick={(e) => e.target === ref.current && ref.current.close()} aria-label={title}><div className="sheet"><header><h2>{title}</h2><button className="ghost" onClick={() => ref.current?.close()}>Close</button></header>{children}</div></dialog>;
+}
+
+export type Field = { k: string; label: string; type?: 'text' | 'number' | 'date' | 'select' | 'check' | 'email' | 'password' | 'multi'; opts?: [string, string][] | { group: string; items: [string, string][] }[]; hint?: string; optional?: boolean; def?: any; show?: (v: any) => boolean; attrs?: Record<string, any> };
+/** Small form engine: numbers are sent as numbers, blank optional fields as null. */
+export function Form({ fields, initial = {}, submit, onSubmit, extra }: { fields: Field[]; initial?: any; submit: string; onSubmit: (v: any) => Promise<unknown>; extra?: (v: any, set: (p: any) => void) => ReactNode }) {
+  const [v, set] = useState<any>(() => Object.fromEntries(fields.map((f) => [f.k, initial[f.k] ?? f.def ?? (f.type === 'check' ? false : f.type === 'multi' ? [] : '')])));
+  const [err, setErr] = useState(''), [busy, setBusy] = useState(false), uid = useId();
+  const up = (p: any) => set((o: any) => ({ ...o, ...p })), shown = fields.filter((f) => !f.show || f.show(v));
+  const go = async (e: FormEvent) => {
+    e.preventDefault(); setErr(''); setBusy(true);
+    try { await onSubmit(Object.fromEntries(shown.map((f) => [f.k, f.type === 'number' ? (v[f.k] === '' ? null : Number(v[f.k])) : v[f.k] === '' ? null : v[f.k]]))); } catch (x: any) { setErr(x.message); }
+    setBusy(false);
+  };
+  return <form onSubmit={go} className="form">
+    {shown.map((f) => {
+      const id = uid + f.k, common = { id, required: !f.optional && f.type !== 'check', 'aria-describedby': f.hint ? id + 'h' : undefined, ...f.attrs };
+      if (f.type === 'check') return <label key={f.k} className="check"><input type="checkbox" checked={!!v[f.k]} onChange={(e) => up({ [f.k]: e.target.checked })} /><span>{f.label}{f.hint && <small>{f.hint}</small>}</span></label>;
+      if (f.type === 'multi') return <fieldset key={f.k}><legend>{f.label}</legend>{(f.opts as [string, string][]).map(([val, l]) => <label key={val} className="check"><input type="checkbox" checked={v[f.k].includes(val)} onChange={(e) => up({ [f.k]: e.target.checked ? [...v[f.k], val] : v[f.k].filter((z: string) => z !== val) })} /><span>{l}</span></label>)}</fieldset>;
+      return <div key={f.k} className="field"><label htmlFor={id}>{f.label}{f.optional && <em> optional</em>}</label>
+        {f.type === 'select' ? <select {...common} value={v[f.k]} onChange={(e) => up({ [f.k]: e.target.value })}><option value="">{f.optional ? 'None' : 'Choose…'}</option><Options opts={f.opts ?? []} /></select>
+          : <input {...common} type={f.type ?? 'text'} step={f.type === 'number' ? 'any' : undefined} inputMode={f.type === 'number' ? 'decimal' : undefined} value={v[f.k]} onChange={(e) => up({ [f.k]: e.target.value })} />}
+        {f.hint && <small id={id + 'h'}>{f.hint}</small>}</div>;
+    })}
+    {extra?.(v, up)}
+    <Err>{err}</Err><button className="primary" disabled={busy}>{busy ? 'Saving…' : submit}</button>
+  </form>;
+}
+export const Options = ({ opts }: { opts: NonNullable<Field['opts']> }) => <>{opts.map((o) => Array.isArray(o) ? <option key={o[0]} value={o[0]}>{o[1]}</option> : <optgroup key={o.group} label={o.group}>{o.items.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</optgroup>)}</>;
+export const catOpts = (cats: any[] = [], kind?: string) => { const m = new Map<string, [string, string][]>(); for (const c of cats) if (!kind || c.kind === kind) m.set(c.group_name, [...(m.get(c.group_name) ?? []), [c.id, c.name]]); return [...m].map(([group, items]) => ({ group, items })); };
+export const CUR: [string, string][] = [['SGD', 'SGD'], ['MYR', 'MYR'], ['USD', 'USD']];
+export const VIS: Field = { k: 'visibility', label: 'Who can see this', type: 'select', def: 'private', opts: [['private', 'Only me'], ['shared_household', 'Whole household']] };
