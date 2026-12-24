@@ -18,6 +18,17 @@ Open http://localhost:3000. The first person to sign up becomes the admin, then 
 
 For UI work run `npm run dev` and `npm run dev:web` together, and set `APP_URL=http://localhost:5173`.
 
+## Share it at home
+
+Run the app on one computer that stays on. Family members on the same Wi-Fi open it in their browser, each with their own sign-in, and all use the one database. Nobody else installs anything.
+
+1. Find that computer's network address (for example `192.168.1.20`) and reserve it in your router so it does not change.
+2. In `.env`, set `APP_URL=http://192.168.1.20:3000`, then restart the app. Everyone, including you on that computer, must use this exact address; `localhost` can no longer save changes.
+3. Allow incoming connections to port 3000 in the computer's firewall, for private networks only. Do not forward the port on your router, and do not open PostgreSQL's port 5432.
+4. Sign up first (you become the admin), then use Settings > Invite. Without `SMTP_URL`, the invitation link prints in the app's terminal window; send it to that person. It works once, for 7 days.
+
+Over plain HTTP, traffic on your Wi-Fi is not encrypted, so use this only on a trusted home network, not a guest or shared one. Browser notifications, Face ID/fingerprint, installing as an app and offline capture need HTTPS.
+
 ## Settings (`.env`)
 
 | Variable | Needed for |

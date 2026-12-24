@@ -33,6 +33,11 @@ export const compact = (n: number) => Math.abs(n) >= 1e4 ? `${n < 0 ? '−' : ''
 export const pct = (n: number | null | undefined) => n === null || n === undefined ? '–' : `${Math.round(n * 100)}%`;
 export const nice = (d: string, year = false) => new Date(d + 'T00:00:00Z').toLocaleDateString('en-SG', { day: 'numeric', month: 'short', ...(year ? { year: 'numeric' } : {}), timeZone: 'UTC' });
 export const monthName = (d: string, long = false) => new Date(d + 'T00:00:00Z').toLocaleDateString('en-SG', { month: long ? 'long' : 'short', ...(long ? { year: 'numeric' } : {}), timeZone: 'UTC' });
+/** crypto.randomUUID only exists on HTTPS or localhost; the app is also used over plain HTTP on a home network. */
+export const newId = () => {
+  const b = crypto.getRandomValues(new Uint8Array(16)); b[6] = b[6] & 15 | 64; b[8] = b[8] & 63 | 128;
+  return [...b].map((x, i) => ([4, 6, 8, 10].includes(i) ? '-' : '') + x.toString(16).padStart(2, '0')).join('');
+};
 export const localDate = () => new Intl.DateTimeFormat('en-CA').format(new Date());
 
 // ── Offline outbox: only the text you typed is kept on the device, tagged with whose it is ──

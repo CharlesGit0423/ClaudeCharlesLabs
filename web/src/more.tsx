@@ -31,6 +31,7 @@ export function Plans() {
 
 const b64 = (s: string) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
 async function enablePush() {
+  if (!isSecureContext) throw new Error('Notifications need a secure (HTTPS) address. Email reminders still work.');
   if (!('PushManager' in window)) throw new Error('This browser does not support notifications. On iPhone, add the app to your Home Screen first.');
   const { vapidPublicKey } = await get('/auth/config'); if (!vapidPublicKey) throw new Error('Push keys are not set on the server. Run “npm run setup”.');
   if (await Notification.requestPermission() !== 'granted') throw new Error('Notifications are blocked for this site in your browser settings.');
@@ -77,7 +78,7 @@ export function Copilot() {
 export function Settings() {
   const { me, refresh } = useMe(), access = useAccess(), acc = useData('/accounts'), bal = useData('/balances'), members = useData('/members'), audit = useData('/audit'), toast = useToast(), ed = useEditor(() => { acc.reload(); bal.reload(); }), [dlg, setDlg] = useState('');
   const B = Object.fromEntries((bal.data ?? []).map((b: any) => [b.id, b.balance]));
-  const bio = async () => { try { await post('/auth/biometric/register', await startRegistration({ optionsJSON: await post('/auth/biometric/register/options') })); toast('Face ID or fingerprint is on'); refresh(); } catch (e: any) { toast(e.name === 'NotAllowedError' ? 'Setup was cancelled.' : e.message); } };
+  const bio = async () => { if (!isSecureContext) return toast('Face ID and fingerprint need a secure (HTTPS) address. Your PIN still works.'); try { await post('/auth/biometric/register', await startRegistration({ optionsJSON: await post('/auth/biometric/register/options') })); toast('Face ID or fingerprint is on'); refresh(); } catch (e: any) { toast(e.name === 'NotAllowedError' ? 'Setup was cancelled.' : e.message); } };
   const KIND = { bank: 'Bank', cash: 'Cash', credit_card: 'Credit card', deposit: 'Deposit', ewallet: 'E-wallet' };
   return <><h1>Settings</h1><Section title="Accounts and cards" action={<button className="primary" onClick={() => ed.open({})}>Add</button>}>{acc.data?.length ? <div className="rows">{acc.data.map((a: any) => <button className="row" key={a.id} onClick={() => access.open(a, ed.open)}><div className="t">{a.name} {access.tag(a)} {a.archived && <Tag>Closed</Tag>}<small>{KIND[a.kind as 'bank']} · {a.visibility !== 'private' ? 'whole household' : !access.mine(a) ? 'that member and you' : me.role === 'admin' ? 'only you' : 'you and the household admin'}</small></div><div className="n">{money(B[a.id], a.currency)}</div></button>)}</div> : <Empty title="No accounts yet" />}</Section>
     <div className="grid2"><Section title="Lock and sign-in"><p className="muted">The app locks after 15 minutes without use. Five wrong PINs sign you out.</p><div className="chips"><button onClick={() => setDlg('pin')}>{me.hasPin ? 'Change PIN' : 'Set a PIN'}</button>{me.hasPin && <button onClick={bio}>{me.hasBiometric ? 'Add Face ID or fingerprint on this device' : 'Turn on Face ID or fingerprint'}</button>}{me.hasPin && <button onClick={async () => { await post('/auth/lock'); refresh(); }}>Lock now</button>}<button onClick={async () => { await post('/auth/logout'); refresh(); }}>Sign out</button></div></Section>
