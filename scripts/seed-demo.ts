@@ -1,0 +1,40 @@
+/** Fills an empty database with made-up data so you can look around. Sign in: demo@example.com / demo-password-123 */
+export {};
+process.env.ALLOW_SIGNUP = 'true';
+const { buildApp } = await import('../server/src/app.ts');
+const { asSystem, pool } = await import('../server/src/db.ts');
+const { migrate } = await import('../server/src/migrate.ts');
+const { addDays, addMonths, monthStart } = await import('../server/src/util.ts');
+const { config } = await import('../server/src/config.ts');
+
+if (config.production) throw new Error('Demo data is for development only.');
+await migrate();
+if ((await asSystem((c) => c.query('select 1 from households limit 1'))).rowCount) { console.error('The database already has a household. Demo data only goes into an empty one.'); process.exit(1); }
+const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Singapore' }).format(new Date());
+await asSystem(async (c) => { for (let i = 0; i < 420; i++) for (const [b, r] of [['MYR', .305], ['USD', 1.29]] as const) await c.query(`insert into fx_rate_cache (base, rate_date, rate_to_sgd, source) values ($1,$2,$3,'demo') on conflict do nothing`, [b, addDays(today, -i), (r * (1 + Math.sin(i / 25) * .012)).toFixed(6)]); });
+
+const app = await buildApp(); let cookie = '';
+const call = async (method: 'GET' | 'POST' | 'PATCH', url: string, payload?: any) => { const r = await app.inject({ method, url: `/api${url}`, headers: { cookie }, payload }); const s = r.cookies[0]; if (s) cookie = `${s.name}=${s.value}`; if (r.statusCode !== 200) throw new Error(`${url}: ${r.body}`); return r.json(); };
+await call('POST', '/auth/signup', { household: 'Demo Family', name: 'Demo Admin', email: 'demo@example.com', password: 'demo-password-123' });
+const cats = await call('GET', '/categories'), cat = (n: string) => cats.find((c: any) => c.name === n).id, S = 'shared_household';
+const bank = await call('POST', '/accounts', { name: 'DBS Multiplier', kind: 'bank', opening_balance: 42000, visibility: S }), card = await call('POST', '/accounts', { name: 'UOB One Card', kind: 'credit_card', visibility: S }), mbb = await call('POST', '/accounts', { name: 'Maybank MY', kind: 'bank', currency: 'MYR', opening_balance: 18000, visibility: S });
+const m0 = addMonths(monthStart(today), -5), on = (d: number) => addDays(m0, d - 1);
+const sg = await call('POST', '/properties', { name: 'SG Home', country: 'SG', currency: 'SGD', market_value: 1480000, imputed_monthly_rent: 4600, expected_growth_pct: 2.5, visibility: S }), my = await call('POST', '/properties', { name: 'JB Condo', country: 'MY', currency: 'MYR', usage: 'rental', market_value: 680000, expected_growth_pct: 1, selling_cost_pct: 3, visibility: S });
+await call('POST', '/loans', { name: 'SG home loan', property_id: sg.id, outstanding: 720000, annual_rate_pct: 3.1, monthly_payment: 3450, remaining_months: 300, benchmark: 'SORA_3M', lock_in_end: addDays(today, 71), clawback_amount: 10800, switching_fees: 2500, offer_rate_pct: 2.4, visibility: S });
+await call('POST', '/loans', { name: 'JB condo loan', property_id: my.id, currency: 'MYR', outstanding: 390000, annual_rate_pct: 4.3, monthly_payment: 2420, remaining_months: 240, benchmark: 'OPR', visibility: S });
+for (const [name, amount, c, d, extra] of [['SG home loan', 3450, 'SG Home Loan', 1, { property_id: sg.id }], ['Singtel broadband', 49.9, 'Broadband', 5, { account_id: card.id }], ['Netflix', 22.98, 'Streaming', 8, { account_id: card.id }], ['Math tuition', 480, 'External Tuition', 3, {}], ['Family insurance', 620, 'Insurance', 10, {}], ['JB condo loan', 2420, 'MY Home Loan', 2, { currency: 'MYR', property_id: my.id, account_id: mbb.id }], ['JB mgmt fee', 380, 'MY Mgmt Fee', 4, { currency: 'MYR', property_id: my.id, account_id: mbb.id }], ['Salary', 9800, 'Salary', 1, { type: 'income' }], ['JB condo rent', 2900, 'Rental Income', 5, { type: 'income', currency: 'MYR', property_id: my.id, account_id: mbb.id }], ['SP Services', 165, 'Utilities', 15, { posting_mode: 'review' }]] as [string, number, string, number, any][])
+  await call('POST', '/recurring-rules', { name, amount, category_id: cat(c), anchor_date: on(d), account_id: bank.id, visibility: S, ...extra });
+const drafts = await call('GET', '/transactions?status=pending_review'); for (const t of drafts.slice(1)) await call('PATCH', `/transactions/${t.id}`, { status: 'posted' });
+let seed = 7; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+for (let d = m0; d <= today; d = addDays(d, 1)) {
+  const add = (description: string, amount: number, c: string, extra = {}) => call('POST', '/transactions', { date: d, description, amount: +amount.toFixed(2), categoryId: cat(c), accountId: card.id, ...extra }), wd = new Date(d + 'T00:00:00Z').getUTCDay();
+  if (wd === 6) { await add('JB Lotus', 180 + rnd() * 120, 'Grocery', { currency: 'MYR' }); await add('Petronas JB', 90 + rnd() * 30, 'Petrol', { currency: 'MYR' }); await add('Restoran Hua Mui', 60 + rnd() * 50, 'Foods – Restaurant', { currency: 'MYR' }); }
+  if (wd === 3) await add('FairPrice', 70 + rnd() * 60, 'Grocery'); if (wd === 5) await add('Din Tai Fung', 80 + rnd() * 60, 'Foods – Restaurant'); if (wd === 1) await add('SimplyGo', 18 + rnd() * 8, 'Transport');
+  if (d.endsWith('-20')) await call('POST', '/transactions', { type: 'transfer', date: d, description: 'UOB card bill', amount: 1400, accountId: bank.id, transferAccountId: card.id });
+}
+const tv = await call('POST', '/transactions', { date: addDays(today, -40), description: 'Courts fridge', amount: 1800, categoryId: cat('Shopping & Other'), accountId: card.id }); await call('POST', `/transactions/${tv.id}/installments`, { months: 12, fee: 0 });
+for (const f of [['Car insurance', 1500, 'Car Insurance', 120, 12, 900], ['Road tax', 742, 'Road Tax', 60, 6, 300], ['SG property tax', 1900, 'SG Property Tax', 38, 12, 1700]] as const) await call('POST', '/sinking-funds', { name: f[0], target_amount: f[1], category_id: cat(f[2]), due_date: addDays(today, f[3]), cadence_months: f[4], saved_amount: f[5], visibility: S });
+for (const p of [['SG condo fee', 'SG Mgmt Fee', 13, 3, 990, 'SGD'], ['JB quit rent', 'Quit Rent / Assessment', 3, 6, 420, 'MYR']] as const) await call('POST', '/reminder-policies', { title: p[0], category_id: cat(p[1]), next_due_date: addDays(today, p[2]), interval_months: p[3], expected_amount: p[4], currency: p[5], channels: ['email'], visibility: S });
+for (const a of [{ name: 'DBS Group', kind: 'stock', symbol: 'D05.SI', quantity: 400, unit_cost: 34, unit_price: 52 }, { name: 'Maybank', kind: 'stock', symbol: '1155.KL', quantity: 3000, unit_cost: 8.6, unit_price: 9.9, currency: 'MYR' }, { name: 'CPF OA', kind: 'cpf_oa', unit_price: 98000 }, { name: 'CPF SA', kind: 'cpf_sa', unit_price: 71000 }, { name: 'CPF MA', kind: 'cpf_ma', unit_price: 46000 }]) await call('POST', '/assets', a);
+console.log('Demo ready. Sign in with demo@example.com / demo-password-123');
+await app.close(); await pool.end();

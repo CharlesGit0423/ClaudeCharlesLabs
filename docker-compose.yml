@@ -1,0 +1,15 @@
+services:
+  db:
+    image: postgres:16
+    environment: { POSTGRES_USER: fwc, POSTGRES_PASSWORD: "${DB_PASSWORD:?set DB_PASSWORD in .env}", POSTGRES_DB: fwc }
+    volumes: [ "db:/var/lib/postgresql/data" ]
+    healthcheck: { test: [ "CMD-SHELL", "pg_isready -U fwc" ], interval: 5s, retries: 10 }
+    restart: unless-stopped
+  app:
+    build: .
+    env_file: .env
+    environment: { DATABASE_URL: "postgres://fwc:${DB_PASSWORD}@db:5432/fwc" }
+    ports: [ "127.0.0.1:3000:3000" ]
+    depends_on: { db: { condition: service_healthy } }
+    restart: unless-stopped
+volumes: { db: {} }
