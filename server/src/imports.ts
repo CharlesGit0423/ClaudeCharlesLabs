@@ -9,6 +9,8 @@ import { addMonths, AppError, diffDays, keysMatch, merchantKey, monthsBetween, r
 const PAYMENT_IN = /\b(PAYMENT|THANK YOU|GIRO|AUTOPAY|INTERBANK|PAYNOW|FAST)\b/i;
 const CARD_BILL = /\b(CREDIT CARD|CARD PAYMENT|CC PAYMENT|CARD BILL|CARDS? ?CENTRE)\b/i;
 const IPP_WORD = /\b(IPP|EPP|INSTAL\w*|0% ?INT\w*|MONTHLY PLAN|SMARTPAY|FLEXIPAY|EASYPAY)\b/i;
+/** How a statement line was paid, where the bank's wording says so. */
+export const methodOf = (desc: string, isCard: boolean) => isCard ? 'card' : /\bGIRO\b/i.test(desc) ? 'giro' : /\b(PAYNOW|FAST|DUITNOW|IBG|INSTANT TRANSFER|FUNDS? TRANSFER|FUND TRF|TRF)\b/i.test(desc) ? 'transfer' : /\bCHE?QUE\b/i.test(desc) ? 'cheque' : null;
 const near = (a: string, b: string) => Math.abs(diffDays(a, b)) <= 3;
 const same = (a: number, b: number, tol = 0.005) => Math.abs(a - b) <= tol;
 
@@ -111,7 +113,9 @@ async function stageLines(c: Db, x: Ctx, importId: string, acct: any, lines: Lin
         Object.assign(s, { tier: 2, plan: plan.p.id, planNo: plan.no });
       } else {
         // Recurring bill?
-        for (const r of rules) {
+        // Several bills can share a name (two SIMBA lines): prefer the one tagged to this account, paid this way, for the closest amount.
+        const how = methodOf(l.description, isCard), fit = (r: any) => (r.account_id === accountId ? 2 : 0) + (how && r.payment_method === how ? 1 : 0), off = (r: any) => Math.abs(Math.abs(l.amount) - r.amount);
+        for (const r of [...rules].sort((a, b) => fit(b) - fit(a) || off(a) - off(b))) {
           const text = keysMatch(r.merchant_key, key), variable = r.posting_mode === 'review';
           const flow = r.type === 'income' ? -r.amount : r.amount;
           const amountOk = r.currency === acct.currency ? (variable ? Math.sign(l.amount) === Math.sign(flow) : same(l.amount, flow, Math.abs(flow) * 0.01)) : Math.sign(l.amount) === Math.sign(flow);
@@ -135,7 +139,7 @@ async function stageLines(c: Db, x: Ctx, importId: string, acct: any, lines: Lin
             return t.original_currency !== acct.currency && o !== null && Math.abs(o - l.amount) <= Math.abs(l.amount) * 0.035 ? 2 : 0;
           };
           const cand = free.filter((t) => t.type !== 'transfer' || !isCard).map((t) => ({ t, a: amt(t), m: similar(t.merchant_key, key) }))
-            .filter((q) => q.a).sort((a, b) => Number(b.m) - Number(a.m) || b.a - a.a || Math.abs(diffDays(a.t.txn_date, l.date)) - Math.abs(diffDays(b.t.txn_date, l.date)))[0];
+            .filter((q) => q.a).sort((a, b) => Number(b.m) - Number(a.m) || b.a - a.a || Number(b.t.account_id === accountId) - Number(a.t.account_id === accountId) || Math.abs(diffDays(a.t.txn_date, l.date)) - Math.abs(diffDays(b.t.txn_date, l.date)))[0];
           if (cand) merge(cand.t, cand.m ? 'Matches an entry you already have' : cand.a === 3 ? 'Same amount as an entry near this date: check it is the same purchase' : 'Close to a foreign-currency entry near this date: check it is the same purchase', cand.m ? 0.95 : 0.6);
           else {
             const income = !isCard && l.amount < 0;
@@ -161,7 +165,7 @@ export async function commitImport(x: Ctx, importId: string) {
   for (const r of pre) if (!rates.has(r.txn_date)) rates.set(r.txn_date, (await fxToSgd(r.currency, r.txn_date)).rate);
 
   return asUser(x, async (c) => {
-    const { rows: [imp] } = await c.query(`select i.*, a.currency, a.visibility from statement_imports i join accounts a on a.id = i.account_id where i.id = $1 for update of i`, [importId]);
+    const { rows: [imp] } = await c.query(`select i.*, a.currency, a.visibility, a.kind from statement_imports i join accounts a on a.id = i.account_id where i.id = $1 for update of i`, [importId]);
     if (imp.status !== 'staged') throw new AppError(409, 'This statement was already processed.');
     const rows = (await c.query('select * from staging_transactions where import_id = $1 order by line_no', [importId])).rows;
     const open = rows.filter((r) => r.needs_review || (r.action === 'create' && r.type !== 'transfer' && !r.category_id));
@@ -174,15 +178,15 @@ export async function commitImport(x: Ctx, importId: string) {
         const { rows: [t] } = await c.query('select * from transactions where id = $1 for update', [r.match_transaction_id]);
         if (!t) throw new AppError(409, `Line ${r.line_no}: the matching entry no longer exists. Upload the statement again.`);
         if (t.reconciled_at && t.type !== 'transfer') throw new AppError(409, `Line ${r.line_no}: the matching entry was already matched to another statement line. Upload the statement again.`);
-        const prior = { status: t.status, original_amount: t.original_amount, fx_rate_to_sgd: t.fx_rate_to_sgd, fx_source: t.fx_source, account_id: t.account_id, category_id: t.category_id, reconciled_at: t.reconciled_at, import_fingerprint: t.import_fingerprint };
+        const prior = { status: t.status, original_amount: t.original_amount, fx_rate_to_sgd: t.fx_rate_to_sgd, fx_source: t.fx_source, account_id: t.account_id, category_id: t.category_id, payment_method: t.payment_method, reconciled_at: t.reconciled_at, import_fingerprint: t.import_fingerprint };
         let amount = t.original_amount, rate = t.fx_rate_to_sgd, src = t.fx_source;
         const signed = t.type === 'income' || t.transfer_account_id === imp.account_id ? -r.amount : r.amount;
         if (t.original_currency === imp.currency) { if (!t.installment_plan_id) amount = signed; }
         else if (imp.currency === 'SGD') { rate = manualRate(t.original_amount, signed); src = 'manual'; } // what the card really charged
         const setPrint = !t.import_fingerprint && (t.account_id === imp.account_id || !t.account_id);
         const { rows: [u] } = await c.query(
-          `update transactions set status = 'posted', original_amount = $2, fx_rate_to_sgd = $3, fx_source = $4, account_id = coalesce(account_id, $5), category_id = coalesce(category_id, $6), reconciled_at = now(), import_fingerprint = coalesce(import_fingerprint, $7) where id = $1 returning *`,
-          [t.id, amount, rate, src, imp.account_id, t.type === 'transfer' ? null : r.category_id, setPrint ? r.fingerprint : null]);
+          `update transactions set status = 'posted', original_amount = $2, fx_rate_to_sgd = $3, fx_source = $4, account_id = coalesce(account_id, $5), category_id = coalesce(category_id, $6), reconciled_at = now(), import_fingerprint = coalesce(import_fingerprint, $7), payment_method = coalesce(payment_method, $8) where id = $1 returning *`,
+          [t.id, amount, rate, src, imp.account_id, t.type === 'transfer' ? null : r.category_id, setPrint ? r.fingerprint : null, methodOf(r.description, imp.kind === 'credit_card')]);
         if (!u) throw new AppError(403, `Line ${r.line_no}: you cannot change the matching entry.`);
         await c.query('update staging_transactions set prior_state = $2 where id = $1', [r.id, prior]);
         await autoResolveReminders(c, u);
@@ -198,10 +202,10 @@ export async function commitImport(x: Ctx, importId: string) {
         const amount = round2(sgn * (foreign ? r.foreign_amount : r.amount));
         const rate = foreign ? manualRate(amount, sgn * r.amount) : rates.get(r.txn_date)!;
         const { rows: [t] } = await c.query(
-          `insert into transactions (household_id, owner_id, visibility, account_id, category_id, property_id, type, txn_date, description, merchant_key, country, original_amount, original_currency, fx_rate_to_sgd, fx_source, converted_sgd_amount, origin, recurring_rule_id, occurrence_date, statement_import_id, import_fingerprint, reconciled_at)
-           values ($1,$2,$3,$4,$5,(select property_id from recurring_rules where id = $16),$6,$7,$8,$9,$10,$11,$12,$13,$14,0,'import',$16,$17,$15,$18,now()) returning *`,
+          `insert into transactions (household_id, owner_id, visibility, account_id, category_id, property_id, type, txn_date, description, merchant_key, country, original_amount, original_currency, fx_rate_to_sgd, fx_source, converted_sgd_amount, origin, recurring_rule_id, occurrence_date, statement_import_id, import_fingerprint, payment_method, reconciled_at)
+           values ($1,$2,$3,$4,$5,(select property_id from recurring_rules where id = $16),$6,$7,$8,$9,$10,$11,$12,$13,$14,0,'import',$16,$17,$15,$18,$19,now()) returning *`,
           [x.householdId, x.userId, imp.visibility, imp.account_id, r.type === 'transfer' ? null : r.category_id, r.type, r.txn_date, r.description, r.merchant_key, r.foreign_currency === 'MYR' || imp.currency === 'MYR' ? 'MY' : 'SG',
-            amount, foreign ? r.foreign_currency : imp.currency, rate, foreign ? 'manual' : 'market', importId, r.recurring_rule_id, r.occurrence_date, r.fingerprint]);
+            amount, foreign ? r.foreign_currency : imp.currency, rate, foreign ? 'manual' : 'market', importId, r.recurring_rule_id, r.occurrence_date, r.fingerprint, methodOf(r.description, imp.kind === 'credit_card')]);
         await autoResolveReminders(c, t);
         if (r.type !== 'transfer' && r.tier !== 2) await learnMerchant(c, x, r.merchant_key, r.category_id);
         if (r.ipp_months && r.type === 'expense') await convertToPlan(c, x, t.id, r.ipp_months, r.ipp_fee);
@@ -224,8 +228,8 @@ export async function rollbackImport(x: Ctx, importId: string) {
       const merged = (await c.query(`select s.*, t.recurring_rule_id as t_rule, t.occurrence_date as t_occ from staging_transactions s join transactions t on t.id = s.committed_transaction_id where s.import_id = $1 and s.prior_state is not null order by line_no desc`, [importId])).rows;
       for (const s of merged) {
         const p = s.prior_state;
-        await c.query(`update transactions set status = $2, original_amount = $3, fx_rate_to_sgd = $4, fx_source = $5, account_id = $6, category_id = $7, reconciled_at = $8, import_fingerprint = $9 where id = $1`,
-          [s.committed_transaction_id, p.status, p.original_amount, p.fx_rate_to_sgd, p.fx_source, p.account_id, p.category_id, p.reconciled_at, p.import_fingerprint]);
+        await c.query(`update transactions set status = $2, original_amount = $3, fx_rate_to_sgd = $4, fx_source = $5, account_id = $6, category_id = $7, reconciled_at = $8, import_fingerprint = $9, payment_method = case when $10 then $11 else payment_method end where id = $1`,
+          [s.committed_transaction_id, p.status, p.original_amount, p.fx_rate_to_sgd, p.fx_source, p.account_id, p.category_id, p.reconciled_at, p.import_fingerprint, 'payment_method' in p, p.payment_method ?? null]);
         if (s.t_rule && p.status === 'pending_review') await reopen(c, s.t_rule, s.t_occ);
       }
       const made = (await c.query('select id, recurring_rule_id, occurrence_date, installment_plan_id, is_installment_parent from transactions where statement_import_id = $1', [importId])).rows;

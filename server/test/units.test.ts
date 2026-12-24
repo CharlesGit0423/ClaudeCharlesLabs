@@ -93,6 +93,12 @@ describe('wealth maths', () => {
     expect(holdVsSell({ ...base, netRentalCashflow: -5000, principalPaydown: 15000, growth: 0 }).verdict).toBe('CONSIDER SELLING');
     expect(holdVsSell({ ...base, loanBalance: 2e6, netRentalCashflow: 0, principalPaydown: 0, growth: 0 })).toMatchObject({ roePct: null, verdict: 'REVIEW' });
   });
+  it('starts repaying principal only after key collection', () => {
+    const l = { outstanding: 100000, outstanding_as_of: '2026-01-10', annual_rate_pct: 3, monthly_payment: 1000, remaining_months: 120, benchmark: 'none', lock_in_end: null, offer_rate_pct: 2, switching_fees: 1000, clawback_amount: 0, interest_only_until: '2026-07-10', loan_limit: null };
+    expect(loanAdvice(l, '2026-06-20', {})).toMatchObject({ balance: 100000, interestOnly: true, currentPayment: 250, refi: { monthlySaving: 83.33 } });
+    expect(loanAdvice(l, '2026-09-10', {})).toMatchObject({ balance: balanceAfter(100000, 3, 1000, 2), interestOnly: false, currentPayment: 1000, needsUpdate: true });
+    expect(loanAdvice({ ...l, interest_only_until: null }, '2026-09-10', {}).balance).toBe(balanceAfter(100000, 3, 1000, 8));
+  });
   it('annualises valuation growth', () => { expect(growthFromHistory([{ valued_on: '2025-01-01', market_value: 100 }, { valued_on: '2027-01-01', market_value: 110.25 }])).toBe(5); expect(growthFromHistory([{ valued_on: T, market_value: 1 }])).toBe(null); });
   it('alerts 90 days before lock-in ends with break-even', () => {
     const l = { outstanding: 500000, outstanding_as_of: T, annual_rate_pct: 4, monthly_payment: 2639, remaining_months: 300, benchmark: 'SORA_3M', lock_in_end: '2027-03-01', clawback_amount: 5000, switching_fees: 2500, offer_rate_pct: 3 };

@@ -266,7 +266,56 @@ describe('reminders', () => {
   });
 });
 
+describe('categories, cards and payment methods', () => {
+  it('lets the admin add, rename, hide and delete categories without breaking matching', async () => {
+    for (const n of ['Personal Loan', 'Balance Transfer', 'Card Fees & Interest']) expect(cat(n)).toBeTruthy();
+    const k = await admin('POST', '/categories', { group_name: 'Pets', name: 'Vet' }); await admin('PATCH', `/categories/${k.id}`, { name: 'Vet & Food', is_fixed: true });
+    await member('POST', '/categories', { group_name: 'x', name: 'x' }, 403); await member('PATCH', `/categories/${k.id}`, { name: 'x' }, 403); await member('DELETE', `/categories/${k.id}`, undefined, 403);
+    await admin('PATCH', `/categories/${cat('Grocery')}`, { name: 'Supermarket' });
+    expect((await admin('POST', '/quick-add/parse', { text: 'NTUC 12' })).categoryId).toBe(cat('Grocery'));
+    await member('POST', '/transactions', { date: today, description: 'Private vet', amount: 5, categoryId: k.id }); // also protects entries the admin does not own
+    await admin('DELETE', `/categories/${k.id}`, undefined, 409);
+    await admin('POST', '/reminder-policies', { title: 'Gym', category_id: cat('Gym'), next_due_date: day(5) }); await admin('DELETE', `/categories/${cat('Gym')}`, undefined, 409);
+    await admin('DELETE', `/categories/${cat('Cloud')}`);
+    await admin('PATCH', `/categories/${cat('Grocery')}`, { archived: true }); expect((await admin('POST', '/quick-add/parse', { text: 'NTUC 12' })).categoryId).toBeNull();
+    expect((await admin('POST', '/v1/ai/query', { question: 'How much on petrol this month?' })).plan.category).toBe('Petrol');
+  });
+  it('picks the bill tagged to the card when two share a name', async () => {
+    const a = await account(admin, { name: 'UOB One', last4: '8765' }), b = await account(admin, { name: 'DBS', last4: '1234' });
+    await admin('POST', '/accounts', { name: 'x', kind: 'credit_card', last4: '4111111111111111' }, 400);
+    const bill = (name: string, amount: number, o = {}) => admin('POST', '/recurring-rules', { name, merchant_text: 'SIMBA', type: 'expense', posting_mode: 'auto', amount, category_id: cat('Telco'), interval_months: 1, anchor_date: day(2), ...o });
+    const other = await bill('Mine, untagged', 10.05), dbs = await bill('Son', 10, { account_id: b.id }), kid = await bill('Daughter', 10, { account_id: a.id, payment_method: 'card' });
+    const imp = await upload(admin, a.id, 'a.csv', csv([[today, 'SIMBA TELECOM', '10.00']]));
+    expect(imp.lines[0]).toMatchObject({ recurring_rule_id: kid.id, needs_review: false }); expect([other.id, dbs.id]).not.toContain(imp.lines[0].recurring_rule_id);
+    await admin('POST', `/imports/${imp.id}/commit`);
+    expect((await admin('GET', '/transactions'))[0]).toMatchObject({ account: 'UOB One ••8765', payment_method: 'card' });
+  });
+  it('clears the reminder tagged to the card that paid', async () => {
+    const a = await account(admin, {}), b = await account(admin, { name: 'Other' }), r = (title: string, account_id: string) => admin('POST', '/reminder-policies', { title, account_id, category_id: cat('Telco'), next_due_date: day(1), interval_months: 1 });
+    await r('On B', b.id); await r('On A', a.id);
+    await admin('POST', '/transactions', { date: today, description: 'SIMBA', amount: 10, categoryId: cat('Telco'), accountId: a.id });
+    const due = Object.fromEntries((await admin('GET', '/reminder-policies')).map((p: any) => [p.title, p.next_due_date])); expect(due['On B']).toBe(day(1)); expect(due['On A']).toBe(addMonths(day(1), 1));
+  });
+  it('records GIRO and online transfers, and undoes them on rollback', async () => {
+    const bank = await account(admin, { name: 'POSB', kind: 'bank' });
+    const t = await admin('POST', '/transactions', { date: today, description: 'School fee', amount: 250, categoryId: cat('External Tuition') }); expect(t.payment_method).toBeNull();
+    const imp = await upload(admin, bank.id, 'a.csv', `Date,Description,Withdrawal,Deposit\n${dmy(today)},GIRO SCHOOL FEE,250.00,\n${dmy(today)},PAYNOW TO TUITION CENTRE,80.00,`);
+    await admin('PATCH', `/imports/${imp.id}/lines`, { ids: imp.lines.map((l: any) => l.id), category_id: cat('External Tuition') }); await admin('POST', `/imports/${imp.id}/commit`);
+    const m = Object.fromEntries((await admin('GET', '/transactions')).map((x: any) => [x.original_amount, x.payment_method])); expect(m).toEqual({ 250: 'giro', 80: 'transfer' });
+    await admin('POST', `/imports/${imp.id}/rollback`); expect((await admin('GET', '/transactions')).map((x: any) => x.payment_method)).toEqual([null]);
+    expect((await admin('PATCH', `/transactions/${t.id}`, { paymentMethod: 'transfer' })).payment_method).toBe('transfer');
+  });
+});
+
 describe('wealth and dashboard', () => {
+  it('handles a home that is still being built', async () => {
+    const p = await admin('POST', '/properties', { name: 'New launch', country: 'SG', currency: 'SGD', market_value: 1000000, completion_date: addMonths(today, 24), unpaid_balance: 600000, imputed_monthly_rent: 3000 });
+    await admin('POST', '/loans', { name: 'Progress loan', property_id: p.id, outstanding: 150000, outstanding_as_of: addMonths(today, -6), annual_rate_pct: 3, monthly_payment: 0, remaining_months: 360, interest_only_until: addMonths(today, 24), loan_limit: 750000 });
+    const w = await admin('GET', '/wealth'), a = w.loans[0].advice;
+    expect(a).toMatchObject({ balance: 150000, interestOnly: true, currentPayment: 375, undrawn: 600000, paymentEstimated: true, needsUpdate: false }); expect(a.fullPayment).toBeGreaterThan(3200);
+    expect(w.netWorth).toMatchObject({ assets: 1000000, liabilities: 750000, net: 250000 });
+    expect(w.properties[0]).toMatchObject({ underConstruction: true, verdict: 'REVIEW', imputedRent: 0, principalPaydown: 0, debtService: 4500 });
+  });
   it('nets assets and liabilities, and reports ROE in property currency', async () => {
     const p = await admin('POST', '/properties', { name: 'JB Condo', country: 'MY', currency: 'MYR', usage: 'rental', market_value: 600000, expected_growth_pct: 2, selling_cost_pct: 3 });
     await admin('POST', '/loans', { name: 'JB loan', property_id: p.id, currency: 'MYR', outstanding: 300000, annual_rate_pct: 4.2, monthly_payment: 1800, remaining_months: 240, lock_in_end: day(60) });

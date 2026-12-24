@@ -13,7 +13,7 @@ import { ask } from './copilot.ts';
 import { dashboard, fundReadiness, saveSnapshot } from './dashboard.ts';
 import { asReader, asSystem, asUser, type Ctx, type Db } from './db.ts';
 import { commitImport, rollbackImport, stageStatement } from './imports.ts';
-import { advancePolicy, autoResolveReminders, cancelPlan, classifierData, classify, convertToPlan, createTransaction, Currency, DateStr, learnMerchant, Money, parseQuickAdd, resolveFx, TxnInput, Vis } from './ledger.ts';
+import { advancePolicy, autoResolveReminders, cancelPlan, classifierData, classify, convertToPlan, createTransaction, Currency, DateStr, learnMerchant, Money, parseQuickAdd, PayMethod, resolveFx, TxnInput, Vis } from './ledger.ts';
 import { fxToSgd } from './market.ts';
 import { runRecurring } from './recurring.ts';
 import { linkAction, markPaid, snooze, validPushEndpoint } from './reminders.ts';
@@ -26,13 +26,13 @@ const months = z.number().int().min(1).max(60);
 
 /** Tables edited through the generic CRUD routes. Keys are column names, so schemas double as the column allow-list. */
 const CRUD: Record<string, { schema: z.ZodObject; order: string }> = {
-  accounts: { order: 'created_at', schema: z.object({ name: Name, kind: z.enum(['bank', 'cash', 'credit_card', 'deposit', 'ewallet']), currency: Currency, opening_balance: Money, visibility: Vis, archived: z.boolean() }).partial() },
+  accounts: { order: 'created_at', schema: z.object({ name: Name, kind: z.enum(['bank', 'cash', 'credit_card', 'deposit', 'ewallet']), currency: Currency, last4: z.string().regex(/^\d{4}$/, 'Enter the last 4 digits only').nullable(), opening_balance: Money, visibility: Vis, archived: z.boolean() }).partial() },
   assets: { order: 'kind, name', schema: z.object({ name: Name, kind: z.enum(['stock', 'cpf_oa', 'cpf_sa', 'cpf_ma', 'fund', 'other']), symbol: z.string().trim().toUpperCase().regex(/^[A-Z0-9.\-]{1,15}$/).nullable(), quantity: z.number().min(0), unit_cost: z.number().min(0).nullable(), unit_price: z.number().min(0), price_date: DateStr, currency: Currency, visibility: Vis }).partial() },
-  properties: { order: 'created_at', schema: z.object({ name: Name, country: z.enum(['SG', 'MY']), currency: Currency, usage: z.enum(['own_stay', 'rental']), purchase_price: Pos.nullable(), purchase_date: DateStr.nullable(), market_value: Pos, valued_on: DateStr, expected_growth_pct: z.number().min(-50).max(50).nullable(), imputed_monthly_rent: Pos, selling_cost_pct: z.number().min(0).max(50), exit_tax_amount: Pos, visibility: Vis }).partial() },
-  loans: { order: 'created_at', schema: z.object({ name: Name, kind: z.enum(['mortgage', 'car', 'personal', 'other']), property_id: Id.nullable(), currency: Currency, outstanding: Pos, outstanding_as_of: DateStr, annual_rate_pct: Pct, monthly_payment: Pos, remaining_months: z.number().int().min(0).max(600), benchmark: z.enum(['SORA_3M', 'OPR', 'none']), lock_in_end: DateStr.nullable(), clawback_amount: Pos, switching_fees: Pos, offer_rate_pct: Pct.nullable(), visibility: Vis }).partial() },
+  properties: { order: 'created_at', schema: z.object({ name: Name, country: z.enum(['SG', 'MY']), currency: Currency, usage: z.enum(['own_stay', 'rental']), purchase_price: Pos.nullable(), purchase_date: DateStr.nullable(), market_value: Pos, valued_on: DateStr, completion_date: DateStr.nullable(), unpaid_balance: Pos, expected_growth_pct: z.number().min(-50).max(50).nullable(), imputed_monthly_rent: Pos, selling_cost_pct: z.number().min(0).max(50), exit_tax_amount: Pos, visibility: Vis }).partial() },
+  loans: { order: 'created_at', schema: z.object({ name: Name, kind: z.enum(['mortgage', 'car', 'personal', 'other']), property_id: Id.nullable(), currency: Currency, outstanding: Pos, outstanding_as_of: DateStr, annual_rate_pct: Pct, monthly_payment: Pos, remaining_months: z.number().int().min(0).max(600), benchmark: z.enum(['SORA_3M', 'OPR', 'none']), lock_in_end: DateStr.nullable(), interest_only_until: DateStr.nullable(), loan_limit: Money.positive().nullable(), clawback_amount: Pos, switching_fees: Pos, offer_rate_pct: Pct.nullable(), visibility: Vis }).partial() },
   sinking_funds: { order: 'due_date', schema: z.object({ name: Name, category_id: Id.nullable(), currency: Currency, target_amount: Money.positive(), saved_amount: Pos, due_date: DateStr, cadence_months: months, auto_contribute: z.boolean(), visibility: Vis }).partial() },
-  recurring_rules: { order: 'next_due_date', schema: z.object({ name: Name, type: z.enum(['expense', 'income', 'transfer']), posting_mode: z.enum(['auto', 'review']), account_id: Id.nullable(), transfer_account_id: Id.nullable(), category_id: Id.nullable(), property_id: Id.nullable(), sinking_fund_id: Id.nullable(), amount: Money.positive(), currency: Currency, interval_months: months, anchor_date: DateStr, end_date: DateStr.nullable(), active: z.boolean(), visibility: Vis, merchant_text: z.string().max(100) }).partial() },
-  reminder_policies: { order: 'next_due_date', schema: z.object({ title: Name, recurring_rule_id: Id.nullable(), category_id: Id.nullable(), expected_amount: Money.positive().nullable(), currency: Currency, next_due_date: DateStr, interval_months: months.nullable(), lead_days: z.array(z.number().int().min(0).max(120)).min(1).max(8), channels: z.array(z.enum(['email', 'web_push'])).min(1), overdue_escalation: z.boolean(), active: z.boolean(), visibility: Vis }).partial() },
+  recurring_rules: { order: 'next_due_date', schema: z.object({ name: Name, type: z.enum(['expense', 'income', 'transfer']), posting_mode: z.enum(['auto', 'review']), account_id: Id.nullable(), transfer_account_id: Id.nullable(), category_id: Id.nullable(), property_id: Id.nullable(), sinking_fund_id: Id.nullable(), amount: Money.positive(), currency: Currency, interval_months: months, anchor_date: DateStr, end_date: DateStr.nullable(), active: z.boolean(), payment_method: PayMethod.nullable(), visibility: Vis, merchant_text: z.string().max(100) }).partial() },
+  reminder_policies: { order: 'next_due_date', schema: z.object({ title: Name, recurring_rule_id: Id.nullable(), account_id: Id.nullable(), payment_method: PayMethod.nullable(), category_id: Id.nullable(), expected_amount: Money.positive().nullable(), currency: Currency, next_due_date: DateStr, interval_months: months.nullable(), lead_days: z.array(z.number().int().min(0).max(120)).min(1).max(8), channels: z.array(z.enum(['email', 'web_push'])).min(1), overdue_escalation: z.boolean(), active: z.boolean(), visibility: Vis }).partial() },
 };
 
 async function beforeSave(c: Db, x: Ctx, table: string, b: any, old?: any) {
@@ -119,13 +119,23 @@ async function api(app: FastifyInstance) {
       const b = z.object({ group_name: Name, name: Name, kind: z.enum(['expense', 'income']).default('expense'), default_country: z.enum(['SG', 'MY']).default('SG'), is_fixed: z.boolean().default(false), sinking_eligible: z.boolean().default(false) }).parse(req.body);
       return asUser(req.ctx, async (c) => (await c.query('insert into categories (household_id, group_name, name, kind, default_country, is_fixed, sinking_eligible) values ($1,$2,$3,$4,$5,$6,$7) returning *', [req.ctx.householdId, b.group_name, b.name, b.kind, b.default_country, b.is_fixed, b.sinking_eligible])).rows[0]);
     });
+    r.patch('/categories/:id', { preHandler: requireAdmin }, async (req) => {
+      const b = z.object({ group_name: Name, name: Name, default_country: z.enum(['SG', 'MY']), is_fixed: z.boolean(), sinking_eligible: z.boolean(), archived: z.boolean() }).partial().parse(req.body), cols = Object.keys(b);
+      if (!cols.length) throw new AppError(422, 'Nothing to change.');
+      return asUser(req.ctx, async (c) => { const { rows: [k] } = await c.query(`update categories set ${cols.map((n, i) => `${n} = $${i + 2}`).join(', ')} where id = $1 returning *`, [Params.parse(req.params).id, ...Object.values(b)]); if (!k) throw new AppError(404, 'Category not found.'); return k; });
+    });
+    r.delete('/categories/:id', { preHandler: requireAdmin }, async (req) => asUser(req.ctx, async (c) => {
+      const x = await c.query('delete from categories where id = $1', [Params.parse(req.params).id]).catch((e) => { throw e.code === '23503' ? new AppError(409, 'This category is in use. Hide it instead, and past entries keep it.') : e; });
+      if (!x.rowCount) throw new AppError(404, 'Category not found.');
+      return { ok: true };
+    }));
     r.get('/balances', async (req) => asReader(req.ctx, async (c) => (await c.query('select * from v_account_balances order by kind, name')).rows));
 
     // ── Transactions ──
     r.get('/transactions', async (req) => {
       const q = z.object({ status: z.enum(['posted', 'pending_review']).optional(), month: DateStr.optional(), q: z.string().max(100).optional(), account: Id.optional(), offset: z.coerce.number().int().min(0).default(0) }).parse(req.query);
       return asReader(req.ctx, async (c) => (await c.query(
-        `select t.*, k.name as category, k.group_name, a.name as account, b.name as transfer_account, u.display_name as owner, p.months as plan_months
+        `select t.*, k.name as category, k.group_name, a.name || coalesce(' ••' || a.last4, '') as account, b.name || coalesce(' ••' || b.last4, '') as transfer_account, u.display_name as owner, p.months as plan_months
          from transactions t left join categories k on k.id = t.category_id left join accounts a on a.id = t.account_id left join accounts b on b.id = t.transfer_account_id join users u on u.id = t.owner_id left join installment_plans p on p.id = t.installment_plan_id
          where ($1::text is null or t.status = $1) and ($2::date is null or date_trunc('month', t.txn_date) = date_trunc('month', $2::date)) and ($3::text is null or strpos(lower(t.description), lower($3)) > 0) and ($4::uuid is null or t.account_id = $4 or t.transfer_account_id = $4)
          order by t.status, t.txn_date desc, t.created_at desc limit 200 offset $5`, [q.status ?? null, q.month ?? null, q.q || null, q.account ?? null, q.offset])).rows);
@@ -145,8 +155,8 @@ async function api(app: FastifyInstance) {
         const type = b.type ?? old.type, pick = (k: keyof typeof b, col: string) => b[k] === undefined ? old[col] : b[k];
         const cat = type === 'transfer' ? null : pick('categoryId', 'category_id');
         if (type !== 'transfer' && !cat) throw new AppError(422, 'Choose a category.');
-        const { rows: [t] } = await c.query(`update transactions set type=$2, txn_date=$3, description=$4, original_amount=$5, original_currency=$6, fx_rate_to_sgd=$7, fx_source=$8, account_id=$9, transfer_account_id=$10, category_id=$11, property_id=$12, sinking_fund_id=$13, country=$14, visibility=$15, is_irregular=$16, status=$17, merchant_key=$18 where id=$1 returning *`,
-          [id, type, m.date, pick('description', 'description'), m.amount, m.currency, fx.rate, fx.source, pick('accountId', 'account_id'), type === 'transfer' ? pick('transferAccountId', 'transfer_account_id') : null, cat, pick('propertyId', 'property_id'), pick('sinkingFundId', 'sinking_fund_id'), pick('country', 'country'), pick('visibility', 'visibility'), pick('irregular', 'is_irregular'), b.status ?? old.status, b.description ? merchantKey(b.description) : old.merchant_key]);
+        const { rows: [t] } = await c.query(`update transactions set type=$2, txn_date=$3, description=$4, original_amount=$5, original_currency=$6, fx_rate_to_sgd=$7, fx_source=$8, account_id=$9, transfer_account_id=$10, category_id=$11, property_id=$12, sinking_fund_id=$13, country=$14, visibility=$15, is_irregular=$16, status=$17, merchant_key=$18, payment_method=$19 where id=$1 returning *`,
+          [id, type, m.date, pick('description', 'description'), m.amount, m.currency, fx.rate, fx.source, pick('accountId', 'account_id'), type === 'transfer' ? pick('transferAccountId', 'transfer_account_id') : null, cat, pick('propertyId', 'property_id'), pick('sinkingFundId', 'sinking_fund_id'), pick('country', 'country'), pick('visibility', 'visibility'), pick('irregular', 'is_irregular'), b.status ?? old.status, b.description ? merchantKey(b.description) : old.merchant_key, pick('paymentMethod', 'payment_method')]);
         if (!t) throw new AppError(403, 'You can view this but not change it.');
         if (b.categoryId && b.categoryId !== old.category_id) await learnMerchant(c, req.ctx, t.merchant_key, b.categoryId);
         if (t.status === 'posted' && old.status !== 'posted') await autoResolveReminders(c, t);
@@ -192,7 +202,7 @@ async function api(app: FastifyInstance) {
       if (!file) throw new AppError(422, 'Choose a statement file.');
       return { id: await stageStatement(req.ctx, Id.parse(accountId), file, name, password) };
     });
-    r.get('/imports', async (req) => asReader(req.ctx, async (c) => (await c.query(`select i.*, a.name as account, (select count(*)::int from staging_transactions s where s.import_id = i.id) as lines from statement_imports i join accounts a on a.id = i.account_id order by i.created_at desc limit 50`)).rows));
+    r.get('/imports', async (req) => asReader(req.ctx, async (c) => (await c.query(`select i.*, a.name || coalesce(' ••' || a.last4, '') as account, (select count(*)::int from staging_transactions s where s.import_id = i.id) as lines from statement_imports i join accounts a on a.id = i.account_id order by i.created_at desc limit 50`)).rows));
     r.get('/imports/:id', async (req) => asReader(req.ctx, async (c) => {
       const { id } = Params.parse(req.params), { rows: [i] } = await c.query('select i.*, a.name as account, a.currency from statement_imports i join accounts a on a.id = i.account_id where i.id = $1', [id]);
       if (!i) throw new AppError(404, 'Import not found.');

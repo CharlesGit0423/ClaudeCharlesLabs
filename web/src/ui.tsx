@@ -52,8 +52,13 @@ export function Form({ fields, initial = {}, submit, onSubmit, extra }: { fields
   </form>;
 }
 export const Options = ({ opts }: { opts: NonNullable<Field['opts']> }) => <>{opts.map((o) => Array.isArray(o) ? <option key={o[0]} value={o[0]}>{o[1]}</option> : <optgroup key={o.group} label={o.group}>{o.items.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</optgroup>)}</>;
-export const catOpts = (cats: any[] = [], kind?: string) => { const m = new Map<string, [string, string][]>(); for (const c of cats) if (!kind || c.kind === kind) m.set(c.group_name, [...(m.get(c.group_name) ?? []), [c.id, c.name]]); return [...m].map(([group, items]) => ({ group, items })); };
+/** Hidden categories are left out, except `keep`, the one a record already uses. */
+export const catOpts = (cats: any[] = [], kind?: string, keep?: string | null) => { const m = new Map<string, [string, string][]>(); for (const c of cats) if ((!kind || c.kind === kind) && (!c.archived || c.id === keep)) m.set(c.group_name, [...(m.get(c.group_name) ?? []), [c.id, c.name]]); return [...m].map(([group, items]) => ({ group, items })); };
 export const CUR: [string, string][] = [['SGD', 'SGD'], ['MYR', 'MYR'], ['USD', 'USD']];
+/** "UOB One ••8765" */
+export const acctName = (a: any) => a.last4 ? `${a.name} ••${a.last4}` : a.name;
+export const PAY: [string, string][] = [['card', 'Card'], ['giro', 'GIRO'], ['transfer', 'Online transfer (PayNow, FAST)'], ['cash', 'Cash'], ['cheque', 'Cheque'], ['other', 'Other']];
+export const payName = (m?: string | null) => PAY.find((p) => p[0] === m)?.[1].replace(/ \(.*/, '');
 export const visField = (me: Me): Field => ({ k: 'visibility', label: 'Who can see this', type: 'select', def: 'private', opts: [['private', me.role === 'admin' ? 'Only me' : 'Me and the household admin'], ['shared_household', 'Whole household']] });
 /** The admin can see members' private records but not change them. `mine` says whether a record can be used here; `open` edits it or explains why not. */
 export function useAccess() {

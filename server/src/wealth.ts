@@ -9,10 +9,18 @@ export function balanceAfter(outstanding: number, ratePct: number, payment: numb
   return round2(b);
 }
 export const loanBalanceNow = (l: any, today: string) => {
-  let m = Math.max(0, monthsBetween(l.outstanding_as_of, today));
-  if (m && today.slice(8) < l.outstanding_as_of.slice(8)) m--;
-  return balanceAfter(l.outstanding, l.annual_rate_pct, l.monthly_payment, m);
+  const m = wholeMonths(l.outstanding_as_of, today);
+  // Interest-only months (home still being built) do not reduce the balance.
+  return balanceAfter(l.outstanding, l.annual_rate_pct, fullPayment(l), m - Math.min(m, interestOnlyMonths(l, l.outstanding_as_of)));
 };
+const wholeMonths = (from: string, to: string) => { const m = Math.max(0, monthsBetween(from, to)); return m && to.slice(8) < from.slice(8) ? m - 1 : m; };
+export const interestOnlyMonths = (l: any, from: string) => l.interest_only_until && l.interest_only_until > from ? wholeMonths(from, l.interest_only_until) : 0;
+/** The instalment once principal repayment starts. Estimated from the full loan if the bank has not confirmed it yet. */
+export function fullPayment(l: any): number {
+  if (l.monthly_payment > 0 || !l.interest_only_until) return l.monthly_payment;
+  const n = l.remaining_months - interestOnlyMonths(l, l.outstanding_as_of);
+  return n > 0 ? round2(instalment(l.loan_limit ?? l.outstanding, l.annual_rate_pct, n)) : 0;
+}
 /** Yearly effective rate that equates cash received with the payments made. */
 export function eirPct(netReceived: number, payment: number, months: number): number | null {
   if (netReceived <= 0 || payment * months <= netReceived) return payment * months === netReceived ? 0 : null;
@@ -35,13 +43,18 @@ export function loanAdvice(l: any, today: string, benchmarks: Record<string, num
   const daysToLockEnd = l.lock_in_end ? diffDays(l.lock_in_end, today) : null, locked = daysToLockEnd !== null && daysToLockEnd > 0;
   const bench = benchmarks[l.benchmark];
   const eir = round2(((1 + l.annual_rate_pct / 1200) ** 12 - 1) * 100);
+  const interestOnly = !!l.interest_only_until && l.interest_only_until > today, ioLeft = Math.min(left, interestOnlyMonths(l, today));
+  const interest = (pct: number) => balance * pct / 1200, payment = fullPayment(l);
   let refi = null;
   if (l.offer_rate_pct !== null && left > 0 && balance > 0) {
-    const saving = round2(instalment(balance, l.annual_rate_pct, left) - instalment(balance, l.offer_rate_pct, left));
+    const saving = interestOnly ? round2(interest(l.annual_rate_pct) - interest(l.offer_rate_pct)) : round2(instalment(balance, l.annual_rate_pct, left) - instalment(balance, l.offer_rate_pct, left));
     const cost = round2(l.switching_fees + (locked ? l.clawback_amount : 0));
     refi = { offerRatePct: l.offer_rate_pct, monthlySaving: saving, switchingCost: cost, breakEvenMonths: saving > 0 ? Math.ceil(cost / saving) : null, worthIt: saving > 0 && cost / saving < Math.min(left, 24) };
   }
-  return { balance, monthsLeft: left, eirPct: eir, benchmarkPct: bench ?? null, spreadOverBenchmarkPct: bench === undefined ? null : round2(l.annual_rate_pct - bench), daysToLockEnd, locked, reviewNow: daysToLockEnd !== null && daysToLockEnd <= 90, refi };
+  return { balance, interestOnly, interestOnlyMonthsLeft: ioLeft, currentPayment: interestOnly ? round2(interest(l.annual_rate_pct)) : payment, fullPayment: payment, paymentEstimated: !!l.interest_only_until && !(l.monthly_payment > 0),
+    undrawn: interestOnly && l.loan_limit ? round2(Math.max(0, l.loan_limit - balance)) : 0,
+    // Keys are due but the figures still describe the building period.
+    needsUpdate: !!l.interest_only_until && !interestOnly && l.outstanding_as_of < l.interest_only_until, monthsLeft: left, eirPct: eir, benchmarkPct: bench ?? null, spreadOverBenchmarkPct: bench === undefined ? null : round2(l.annual_rate_pct - bench), daysToLockEnd, locked, reviewNow: daysToLockEnd !== null && daysToLockEnd <= 90, refi };
 }
 
 // ── Hold vs. sell ──
@@ -69,30 +82,30 @@ export async function propertyReport(c: Db, today: string) {
   const props = (await c.query('select * from properties order by created_at')).rows, loans = (await c.query('select * from loans')).rows;
   const hist = (await c.query('select property_id, valued_on, market_value from property_valuation_history order by valued_on')).rows;
   // Everything is measured in the property's own currency, so FX noise does not look like return.
-  const flows = (await c.query(`select l.property_id, l.type, l.category, sum(case when l.original_currency = p.currency then l.original_amount else l.amount_sgd / fx_on(p.currency, l.txn_date) end) as amt, min(l.txn_date) as first
-     from v_ledger l join properties p on p.id = l.property_id where l.txn_date > $1 and l.txn_date <= $2 group by 1,2,3`, [from, today])).rows;
+  const flows = (await c.query(`select l.property_id, l.type, coalesce(k.builtin_key, l.category) as category, sum(case when l.original_currency = p.currency then l.original_amount else l.amount_sgd / fx_on(p.currency, l.txn_date) end) as amt, min(l.txn_date) as first
+     from v_ledger l join properties p on p.id = l.property_id left join categories k on k.id = l.category_id where l.txn_date > $1 and l.txn_date <= $2 group by 1,2,3`, [from, today])).rows;
   return props.map((p) => {
     const f = flows.filter((q) => q.property_id === p.id), isLoan = (q: any) => /Home Loan$/.test(q.category);
     const total = (fn: (q: any) => boolean) => round2(f.filter(fn).reduce((a, q) => a + q.amt, 0));
     // With under a year of records, compare like with like: scale rent and costs to 12 months once there are 3+ months.
     const first = f.reduce((a, q) => q.first < a ? q.first : a, today), dataMonths = f.length ? Math.min(12, monthsBetween(first, today) + 1) : 0, scale = dataMonths >= 3 ? 12 / dataMonths : 1;
     const rent = round2(total((q) => q.type === 'income') * scale), costs = round2(total((q) => q.type === 'expense' && !isLoan(q)) * scale), loanPaid = total((q) => q.type === 'expense' && isLoan(q));
-    const imputed = p.usage === 'own_stay' ? round2(p.imputed_monthly_rent * 12) : 0;
+    const building = !!p.completion_date && p.completion_date > today, imputed = !building && p.usage === 'own_stay' ? round2(p.imputed_monthly_rent * 12) : 0;
     const mine = loans.filter((l) => l.property_id === p.id && l.currency === p.currency);
     let balance = 0, paydown = 0, payments = 0, clawback = 0;
     for (const l of mine) {
-      const b = loanBalanceNow(l, today); balance += b; const after = balanceAfter(b, l.annual_rate_pct, l.monthly_payment, 12); paydown += b - after;
-      payments += Math.min(12, l.remaining_months) * l.monthly_payment; if (l.lock_in_end && l.lock_in_end > today) clawback += l.clawback_amount;
+      const b = loanBalanceNow(l, today); balance += b; const io = Math.min(12, l.interest_only_until && l.interest_only_until > today ? Math.max(1, interestOnlyMonths(l, today)) : 0), after = balanceAfter(b, l.annual_rate_pct, fullPayment(l), 12 - io); paydown += b - after;
+      payments += io * b * l.annual_rate_pct / 1200 + Math.max(0, Math.min(12, l.remaining_months) - io) * fullPayment(l); if (l.lock_in_end && l.lock_in_end > today) clawback += l.clawback_amount;
     }
     // Until a year of loan payments is recorded, use the contractual amount.
     const debtService = round2(Math.max(loanPaid, payments));
     const mineHist = hist.filter((h) => h.property_id === p.id), histG = growthFromHistory(mineHist), growthPct = p.expected_growth_pct ?? histG ?? 0;
     const cashflow = round2(rent + imputed - costs - debtService);
     const benchmark = round2(set.opportunityCostPct - (p.currency === 'MYR' ? set.myrDriftPct : 0));
-    const r = holdVsSell({ value: p.market_value, loanBalance: balance, sellingCostPct: p.selling_cost_pct, exitTax: p.exit_tax_amount, clawback, netRentalCashflow: cashflow, principalPaydown: paydown, growth: p.market_value * growthPct / 100, benchmarkPct: benchmark });
-    // Too little rental history for a verdict.
-    if (p.usage === 'rental' && dataMonths < 3) r.verdict = 'REVIEW';
-    return { ...p, history: mineHist, dataMonths, loanBalance: round2(balance), rent, imputedRent: imputed, costs, debtService, netRentalCashflow: cashflow, principalPaydown: round2(paydown), growthPct, growthSource: p.expected_growth_pct !== null ? 'your estimate' : histG !== null ? 'valuation history' : 'none yet (0%)',
+    const r = holdVsSell({ value: p.market_value, loanBalance: balance + p.unpaid_balance, sellingCostPct: p.selling_cost_pct, exitTax: p.exit_tax_amount, clawback, netRentalCashflow: cashflow, principalPaydown: paydown, growth: p.market_value * growthPct / 100, benchmarkPct: benchmark });
+    // Not finished yet, or too little rental history for a verdict.
+    if (building || p.usage === 'rental' && dataMonths < 3) r.verdict = 'REVIEW';
+    return { ...p, underConstruction: building, history: mineHist, dataMonths, loanBalance: round2(balance), rent, imputedRent: imputed, costs, debtService, netRentalCashflow: cashflow, principalPaydown: round2(paydown), growthPct, growthSource: p.expected_growth_pct !== null ? 'your estimate' : histG !== null ? 'valuation history' : 'none yet (0%)',
       netYieldPct: p.market_value ? round2((rent + imputed - costs) / p.market_value * 100) : 0, benchmarkPct: benchmark, valuationStale: diffDays(today, p.valued_on) > 92, ...r };
   });
 }
@@ -106,7 +119,7 @@ export async function netWorth(c: Db, today: string) {
   for (const a of (await c.query('select * from v_account_balances where not archived')).rows)
     a.balance >= 0 ? add('asset', 'Cash & deposits', a.name, a.balance, a.currency) : add('liability', a.kind === 'credit_card' ? 'Credit cards' : 'Overdrafts', a.name, -a.balance, a.currency);
   for (const a of (await c.query('select * from assets')).rows) add('asset', a.kind.startsWith('cpf') ? 'CPF' : a.kind === 'stock' || a.kind === 'fund' ? 'Investments' : 'Other', a.name, a.quantity * a.unit_price, a.currency);
-  for (const p of (await c.query('select * from properties')).rows) add('asset', 'Property', p.name, p.market_value, p.currency);
+  for (const p of (await c.query('select * from properties')).rows) { add('asset', 'Property', p.name, p.market_value, p.currency); add('liability', 'Still to pay developers', p.name, p.unpaid_balance, p.currency); }
   for (const l of (await c.query('select * from loans')).rows) add('liability', l.kind === 'mortgage' ? 'Mortgages' : 'Other loans', l.name, loanBalanceNow(l, today), l.currency);
   for (const p of (await c.query('select * from v_installments where remaining > 0')).rows) items.push({ side: 'liability', group: 'Installments', name: p.description, amount: p.remaining, currency: p.currency, sgd: round2(p.remaining * p.fx_rate_to_sgd) });
   const tot = (s: string) => round2(items.filter((i) => i.side === s).reduce((a, i) => a + i.sgd, 0));
