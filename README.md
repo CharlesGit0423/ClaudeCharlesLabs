@@ -50,6 +50,9 @@ Over plain HTTP, traffic on your Wi-Fi is not encrypted, so use this only on a t
 ## How it works
 
 - `server/migrations/001_schema.sql`: tables, RLS policies, FX lock, audit triggers. Every request runs as a restricted role with the user's identity set, so privacy is enforced by the database.
+- **Categories:** the admin manages them in Settings. Built-in ones can be renamed or hidden without breaking automatic matching (`categories.builtin_key`); ones in use cannot be deleted.
+- **Balance transfers and card payments:** if the original purchases are already recorded, record repayments as a *Transfer or card payment* between accounts, and only the fee or interest as spending. Otherwise the same money is counted twice.
+- **Homes being built:** set the loan's interest-only date and the property's key collection date. The balance stays level until keys, and what is still owed to the developer counts as a liability.
 - **Who sees what:** members see their own records and shared ones. The household admin can also view, but not change, members' private records, and the admin's totals, Copilot answers and exports include them (`002_admin_read_all.sql`). Uploaded statement drafts, Copilot history and learned merchants stay personal.
 - `server/src/imports.ts`: statement matching, commit and rollback. `ledger.ts`: money rules. `reminders.ts`, `recurring.ts`: idempotent hourly jobs. `wealth.ts`: loan and ROE formulas. `copilot.ts`: turns a question into a fixed plan, then parameterised SQL under a SELECT-only role.
 - `web/src`: React PWA. Offline it only captures new spending; your figures are never stored on the device.

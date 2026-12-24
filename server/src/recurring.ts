@@ -59,10 +59,10 @@ async function postOccurrence(c: Db, r: any, due: string, rate: number) {
     if (last) amount = last.a;
   }
   const { rows: [t] } = await c.query(
-    `insert into transactions (household_id, owner_id, visibility, account_id, transfer_account_id, category_id, property_id, sinking_fund_id, type, status, txn_date, description, merchant_key, country, original_amount, original_currency, fx_rate_to_sgd, converted_sgd_amount, origin, recurring_rule_id, occurrence_date)
-     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,0,'recurring',$18,$11) on conflict (recurring_rule_id, occurrence_date) do nothing returning *`,
+    `insert into transactions (household_id, owner_id, visibility, account_id, transfer_account_id, category_id, property_id, sinking_fund_id, type, status, txn_date, description, merchant_key, country, original_amount, original_currency, fx_rate_to_sgd, converted_sgd_amount, origin, recurring_rule_id, occurrence_date, payment_method)
+     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,0,'recurring',$18,$11,$19) on conflict (recurring_rule_id, occurrence_date) do nothing returning *`,
     [r.household_id, r.owner_id, r.visibility, r.account_id, r.transfer_account_id, r.category_id, r.property_id, r.sinking_fund_id, r.type, r.posting_mode === 'auto' ? 'posted' : 'pending_review', due, r.name, r.merchant_key,
-      r.currency === 'MYR' ? 'MY' : 'SG', amount, r.currency, rate, r.id]);
+      r.currency === 'MYR' ? 'MY' : 'SG', amount, r.currency, rate, r.id, r.payment_method]);
   if (t) await autoResolveReminders(c, t);
   return t ? 1 : 0;
 }

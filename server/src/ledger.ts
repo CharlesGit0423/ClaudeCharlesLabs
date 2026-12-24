@@ -7,6 +7,7 @@ import { addDays, addMonths, AppError, isDate, keysMatch, merchantKey, round2 } 
 export const DateStr = z.string().refine(isDate, 'Use a valid YYYY-MM-DD date');
 export const Currency = z.enum(['SGD', 'MYR', 'USD']);
 export const Vis = z.enum(['private', 'shared_household']);
+export const PayMethod = z.enum(['card', 'giro', 'transfer', 'cash', 'cheque', 'other']);
 export const Money = z.number().finite().refine((n) => Math.abs(n) < 1e10 && Math.abs(n * 100 - Math.round(n * 100)) < 1e-4, 'Use at most 2 decimals');
 const id = z.uuid();
 
@@ -15,7 +16,7 @@ export const TxnInput = z.object({
   date: DateStr, description: z.string().trim().min(1).max(300),
   amount: Money.refine((n) => n !== 0, 'Amount cannot be zero'), currency: Currency.default('SGD'),
   accountId: id.nullish(), transferAccountId: id.nullish(), categoryId: id.nullish(), propertyId: id.nullish(), sinkingFundId: id.nullish(),
-  country: z.enum(['SG', 'MY', 'OTHER']).optional(), visibility: Vis.optional(), irregular: z.boolean().default(false),
+  country: z.enum(['SG', 'MY', 'OTHER']).optional(), visibility: Vis.optional(), irregular: z.boolean().default(false), paymentMethod: PayMethod.nullish(),
   /** Override: what the bank actually charged in SGD, or the rate used. */
   sgdAmount: Money.optional(), fxRate: z.number().positive().optional(),
   salary: z.object({ gross: Money.min(0), employeeCpf: Money.min(0), employerCpf: Money.min(0), isBonus: z.boolean().default(false) }).optional(),
@@ -38,13 +39,13 @@ export const manualRate = (orig: number, sgd: number) => Number((sgd / orig).toF
 export async function createTransaction(c: Db, x: Ctx, t: TxnInput, fx: { rate: number; source: string }) {
   if (t.type === 'transfer' && !t.accountId) throw new AppError(422, 'Choose the account the transfer comes from.');
   if (t.type !== 'transfer' && !t.categoryId) throw new AppError(422, 'Choose a category.');
-  let vis = t.visibility;
-  if (!vis && t.accountId) vis = (await c.query('select visibility from accounts where id = $1', [t.accountId])).rows[0]?.visibility;
+  const acct = t.accountId ? (await c.query('select visibility, kind from accounts where id = $1', [t.accountId])).rows[0] : null;
+  const vis = t.visibility ?? acct?.visibility, method = t.paymentMethod ?? ({ credit_card: 'card', cash: 'cash' } as Record<string, string>)[t.type === 'expense' ? acct?.kind : ''] ?? null;
   const { rows: [r] } = await c.query(
-    `insert into transactions (id, household_id, owner_id, visibility, account_id, transfer_account_id, category_id, property_id, sinking_fund_id, type, txn_date, description, merchant_key, country, original_amount, original_currency, fx_rate_to_sgd, fx_source, converted_sgd_amount, is_irregular, origin)
-     values (coalesce($1, gen_random_uuid()),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,0,$19,$20) on conflict (id) do nothing returning *`,
+    `insert into transactions (id, household_id, owner_id, visibility, account_id, transfer_account_id, category_id, property_id, sinking_fund_id, type, txn_date, description, merchant_key, country, original_amount, original_currency, fx_rate_to_sgd, fx_source, converted_sgd_amount, is_irregular, origin, payment_method)
+     values (coalesce($1, gen_random_uuid()),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,0,$19,$20,$21) on conflict (id) do nothing returning *`,
     [t.id ?? null, x.householdId, x.userId, vis ?? 'private', t.accountId ?? null, t.type === 'transfer' ? t.transferAccountId ?? null : null, t.type === 'transfer' ? null : t.categoryId, t.propertyId ?? null, t.sinkingFundId ?? null,
-      t.type, t.date, t.description, merchantKey(t.description), t.country ?? (t.currency === 'MYR' ? 'MY' : 'SG'), t.amount, t.currency, fx.rate, fx.source, t.irregular || !!t.salary?.isBonus, t.origin]);
+      t.type, t.date, t.description, merchantKey(t.description), t.country ?? (t.currency === 'MYR' ? 'MY' : 'SG'), t.amount, t.currency, fx.rate, fx.source, t.irregular || !!t.salary?.isBonus, t.origin, method]);
   if (!r) { // same client id sent twice (offline retry)
     const { rows: [old] } = await c.query('select * from transactions where id = $1 and owner_id = $2', [t.id, x.userId]);
     if (!old) throw new AppError(409, 'That id is already used.');
@@ -61,7 +62,7 @@ export async function learnMerchant(c: Db, x: Ctx, key: string, categoryId: stri
     on conflict (owner_id, merchant_key) do update set category_id = excluded.category_id, hits = merchant_mappings.hits + 1, updated_at = now()`, [x.householdId, x.userId, key, categoryId]);
 }
 
-export type Cat = { id: string; name: string; group_name: string; kind: string };
+export type Cat = { id: string; name: string; group_name: string; kind: string; builtin_key?: string | null };
 export type Guess = { categoryId: string | null; tier: 1 | 2 | 3 | 4 | null; confidence: number };
 /** Tier 1 (learned merchants) then tier 3 (keywords). Tiers 2 and 4 run in the statement importer. */
 export function classify(description: string, cats: Cat[], learned: Map<string, string>): Guess {
@@ -70,14 +71,14 @@ export function classify(description: string, cats: Cat[], learned: Map<string, 
   if (known) return { categoryId: known, tier: 1, confidence: learned.has(key) ? 0.98 : 0.9 };
   const up = description.toUpperCase().replace(/[’']/g, '');
   for (const [re, name] of KEYWORDS) if (re.test(up)) {
-    const cat = cats.find((c) => c.name === name);
+    const cat = cats.find((c) => (c.builtin_key ?? c.name) === name);
     if (cat) return { categoryId: cat.id, tier: 3, confidence: 0.85 };
   }
   return { categoryId: null, tier: null, confidence: 0 };
 }
 export async function classifierData(c: Db) {
-  const cats = (await c.query('select id, name, group_name, kind from categories order by group_name, name')).rows as Cat[];
-  const learned = new Map<string, string>((await c.query('select merchant_key, category_id from merchant_mappings')).rows.map((r) => [r.merchant_key, r.category_id]));
+  const cats = (await c.query('select id, name, group_name, kind, builtin_key from categories where not archived order by group_name, name')).rows as Cat[];
+  const learned = new Map<string, string>((await c.query('select merchant_key, category_id from merchant_mappings m join categories k on k.id = m.category_id where not k.archived')).rows.map((r) => [r.merchant_key, r.category_id]));
   return { cats, learned };
 }
 
@@ -131,8 +132,8 @@ export async function autoResolveReminders(c: Db, t: any) {
       `select id, next_due_date from reminder_policies where active and recurring_rule_id is null and category_id = $1 and household_id = $6
          and next_due_date between $2::date - 14 and $2::date + 14
          and (expected_amount is null or (currency = $3 and abs(expected_amount - $4::numeric) <= expected_amount * 0.2))
-         and (owner_id = $5 or visibility = 'shared_household')
-       order by abs(next_due_date - $2::date) limit 1`, [t.category_id, t.txn_date, t.original_currency, t.original_amount, t.owner_id, t.household_id]);
+         and (owner_id = $5 or visibility = 'shared_household') and (account_id is null or $7::uuid is null or account_id = $7)
+       order by (account_id is not null and account_id = $7) desc nulls last, abs(next_due_date - $2::date) limit 1`, [t.category_id, t.txn_date, t.original_currency, t.original_amount, t.owner_id, t.household_id, t.account_id]);
     if (p) await advancePolicy(c, p.id, p.next_due_date);
   }
 }

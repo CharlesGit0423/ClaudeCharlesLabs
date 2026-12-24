@@ -12,7 +12,8 @@ export async function api<T = any>(method: string, path: string, body?: unknown,
   const j = r.headers.get('content-type')?.includes('json') ? await r.json() : null;
   if (r.ok) return j;
   const e = new ApiError(j?.error ?? 'The server is unavailable. Try again.', j?.code ?? 'error', r.status);
-  if (['locked', 'signed_out'].includes(e.code)) authEvents.dispatchEvent(new Event('change'));
+  // Not for /auth/me itself: the listener calls it, so that would loop while signed out.
+  if (['locked', 'signed_out'].includes(e.code) && path !== '/auth/me') authEvents.dispatchEvent(new Event('change'));
   throw e;
 }
 export const get = <T = any>(p: string) => api<T>('GET', p);
