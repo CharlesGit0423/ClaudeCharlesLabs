@@ -32,14 +32,21 @@ const setCtx = (c: Db, x: Ctx) => c.query(
   `select set_config('app.user_id',$1,true), set_config('app.household_id',$2,true), set_config('app.role',$3,true), set_config('timezone',$4,true)`,
   [x.userId, x.householdId, x.role, x.timezone]);
 
+const readAll = (c: Db) => c.query(`select set_config('app.read_all', 'on', true)`);
+
 /** Run as the signed-in user. Row-level security applies to every statement. */
 export const asUser = <T>(x: Ctx, fn: (c: Db) => Promise<T>) =>
   tx(async (c) => { await setCtx(c, x); await c.query('set local role fwc_app'); }, fn);
+
+/** For read routes: like asUser, but the household admin also sees members' private records. Never use it to write their data. */
+export const asReader = <T>(x: Ctx, fn: (c: Db) => Promise<T>) =>
+  tx(async (c) => { await setCtx(c, x); await readAll(c); await c.query('set local role fwc_app'); }, fn);
 
 /** Read-only variant for the AI Copilot: SELECT-only role, read-only transaction, short timeout. */
 export const asCopilot = <T>(x: Ctx, fn: (c: Db) => Promise<T>) =>
   tx(async (c) => {
     await setCtx(c, x);
+    await readAll(c);
     await c.query(`set local statement_timeout = '5s'`);
     await c.query('set local role fwc_copilot');
     await c.query('set transaction read only');

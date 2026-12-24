@@ -11,7 +11,7 @@ import authRoutes, { requireAdmin, requireUnlocked } from './auth.ts';
 import { config } from './config.ts';
 import { ask } from './copilot.ts';
 import { dashboard, fundReadiness, saveSnapshot } from './dashboard.ts';
-import { asSystem, asUser, type Ctx, type Db } from './db.ts';
+import { asReader, asSystem, asUser, type Ctx, type Db } from './db.ts';
 import { commitImport, rollbackImport, stageStatement } from './imports.ts';
 import { advancePolicy, autoResolveReminders, cancelPlan, classifierData, classify, convertToPlan, createTransaction, Currency, DateStr, learnMerchant, Money, parseQuickAdd, resolveFx, TxnInput, Vis } from './ledger.ts';
 import { fxToSgd } from './market.ts';
@@ -78,7 +78,7 @@ async function api(app: FastifyInstance) {
 
     for (const [table, def] of Object.entries(CRUD)) {
       const path = `/${table.replace(/_/g, '-')}`;
-      r.get(path, async (req) => asUser(req.ctx, async (c) => (await c.query(`select * from ${table} order by ${def.order}`)).rows));
+      r.get(path, async (req) => asReader(req.ctx, async (c) => (await c.query(`select * from ${table} order by ${def.order}`)).rows));
       r.post(path, async (req) => {
         const b: any = def.schema.parse(req.body);
         const row = await asUser(req.ctx, async (c) => {
@@ -114,17 +114,17 @@ async function api(app: FastifyInstance) {
       }));
     }
 
-    r.get('/categories', async (req) => asUser(req.ctx, async (c) => (await c.query('select * from categories order by kind, group_name, name')).rows));
+    r.get('/categories', async (req) => asReader(req.ctx, async (c) => (await c.query('select * from categories order by kind, group_name, name')).rows));
     r.post('/categories', { preHandler: requireAdmin }, async (req) => {
       const b = z.object({ group_name: Name, name: Name, kind: z.enum(['expense', 'income']).default('expense'), default_country: z.enum(['SG', 'MY']).default('SG'), is_fixed: z.boolean().default(false), sinking_eligible: z.boolean().default(false) }).parse(req.body);
       return asUser(req.ctx, async (c) => (await c.query('insert into categories (household_id, group_name, name, kind, default_country, is_fixed, sinking_eligible) values ($1,$2,$3,$4,$5,$6,$7) returning *', [req.ctx.householdId, b.group_name, b.name, b.kind, b.default_country, b.is_fixed, b.sinking_eligible])).rows[0]);
     });
-    r.get('/balances', async (req) => asUser(req.ctx, async (c) => (await c.query('select * from v_account_balances order by kind, name')).rows));
+    r.get('/balances', async (req) => asReader(req.ctx, async (c) => (await c.query('select * from v_account_balances order by kind, name')).rows));
 
     // ── Transactions ──
     r.get('/transactions', async (req) => {
       const q = z.object({ status: z.enum(['posted', 'pending_review']).optional(), month: DateStr.optional(), q: z.string().max(100).optional(), account: Id.optional(), offset: z.coerce.number().int().min(0).default(0) }).parse(req.query);
-      return asUser(req.ctx, async (c) => (await c.query(
+      return asReader(req.ctx, async (c) => (await c.query(
         `select t.*, k.name as category, k.group_name, a.name as account, b.name as transfer_account, u.display_name as owner, p.months as plan_months
          from transactions t left join categories k on k.id = t.category_id left join accounts a on a.id = t.account_id left join accounts b on b.id = t.transfer_account_id join users u on u.id = t.owner_id left join installment_plans p on p.id = t.installment_plan_id
          where ($1::text is null or t.status = $1) and ($2::date is null or date_trunc('month', t.txn_date) = date_trunc('month', $2::date)) and ($3::text is null or strpos(lower(t.description), lower($3)) > 0) and ($4::uuid is null or t.account_id = $4 or t.transfer_account_id = $4)
@@ -169,17 +169,17 @@ async function api(app: FastifyInstance) {
       return { ...p, ...guess, sgd: fx && round2(p.amount * fx.rate), fxRate: fx?.rate ?? null };
     });
     /** Weekend MY presets: your most frequent recent MYR merchants with their last amount. */
-    r.get('/quick-add/presets', async (req) => asUser(req.ctx, async (c) => (await c.query(
+    r.get('/quick-add/presets', async (req) => asReader(req.ctx, async (c) => (await c.query(
       `select description, original_amount as amount, original_currency as currency, category_id, account_id from (
          select distinct on (merchant_key) *, count(*) over (partition by merchant_key) n from transactions where owner_id = app_user() and original_currency = 'MYR' and type = 'expense' and status = 'posted' and original_amount > 0 and recurring_rule_id is null and installment_plan_id is null and category_id is not null and txn_date > current_date - 180 order by merchant_key, txn_date desc) z order by n desc limit 4`)).rows));
     r.post('/transactions/:id/installments', async (req) => { const b = z.object({ months: z.number().int().min(2).max(60), fee: Pos.default(0) }).parse(req.body); return asUser(req.ctx, (c) => convertToPlan(c, req.ctx, Params.parse(req.params).id, b.months, b.fee)); });
-    r.get('/installments', async (req) => asUser(req.ctx, async (c) => (await c.query('select * from v_installments order by start_date desc')).rows));
+    r.get('/installments', async (req) => asReader(req.ctx, async (c) => (await c.query('select * from v_installments order by start_date desc')).rows));
     r.delete('/installments/:id', async (req) => asUser(req.ctx, async (c) => { await cancelPlan(c, Params.parse(req.params).id); return { ok: true }; }));
     r.post('/sinking-funds/:id/paid', async (req) => {
       const { amount } = z.object({ amount: Money.positive() }).parse(req.body);
       return asUser(req.ctx, async (c) => { const { rows: [f] } = await c.query(`update sinking_funds set saved_amount = greatest(0, saved_amount - $2), due_date = (due_date + make_interval(months => cadence_months))::date where id = $1 returning *`, [Params.parse(req.params).id, amount]); if (!f) throw new AppError(404, 'Fund not found.'); return f; });
     });
-    r.get('/sinking-funds/status', async (req) => asUser(req.ctx, async (c) => (await c.query('select * from sinking_funds order by due_date')).rows.map((f) => ({ ...f, ...fundReadiness(f, req.ctx.today) }))));
+    r.get('/sinking-funds/status', async (req) => asReader(req.ctx, async (c) => (await c.query('select * from sinking_funds order by due_date')).rows.map((f) => ({ ...f, ...fundReadiness(f, req.ctx.today) }))));
 
     // ── Statements ──
     r.post('/imports', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req) => {
@@ -192,8 +192,8 @@ async function api(app: FastifyInstance) {
       if (!file) throw new AppError(422, 'Choose a statement file.');
       return { id: await stageStatement(req.ctx, Id.parse(accountId), file, name, password) };
     });
-    r.get('/imports', async (req) => asUser(req.ctx, async (c) => (await c.query(`select i.*, a.name as account, (select count(*)::int from staging_transactions s where s.import_id = i.id) as lines from statement_imports i join accounts a on a.id = i.account_id order by i.created_at desc limit 50`)).rows));
-    r.get('/imports/:id', async (req) => asUser(req.ctx, async (c) => {
+    r.get('/imports', async (req) => asReader(req.ctx, async (c) => (await c.query(`select i.*, a.name as account, (select count(*)::int from staging_transactions s where s.import_id = i.id) as lines from statement_imports i join accounts a on a.id = i.account_id order by i.created_at desc limit 50`)).rows));
+    r.get('/imports/:id', async (req) => asReader(req.ctx, async (c) => {
       const { id } = Params.parse(req.params), { rows: [i] } = await c.query('select i.*, a.name as account, a.currency from statement_imports i join accounts a on a.id = i.account_id where i.id = $1', [id]);
       if (!i) throw new AppError(404, 'Import not found.');
       const lines = (await c.query(`select s.*, t.description as match_description, t.txn_date as match_date, t.converted_sgd_amount as match_sgd from staging_transactions s left join transactions t on t.id = s.match_transaction_id where s.import_id = $1 order by s.line_no`, [id])).rows;
@@ -224,7 +224,7 @@ async function api(app: FastifyInstance) {
       await markPaid(c, id, p.next_due_date); return { ok: true };
     }));
     r.post('/reminder-policies/:id/snooze', async (req) => asUser(req.ctx, async (c) => { await snooze(c, Params.parse(req.params).id, req.ctx.today); return { ok: true }; }));
-    r.get('/reminder-deliveries', async (req) => asUser(req.ctx, async (c) => (await c.query('select d.*, p.title from reminder_deliveries d join reminder_policies p on p.id = d.policy_id order by d.created_at desc limit 50')).rows));
+    r.get('/reminder-deliveries', async (req) => asReader(req.ctx, async (c) => (await c.query('select d.*, p.title from reminder_deliveries d join reminder_policies p on p.id = d.policy_id order by d.created_at desc limit 50')).rows));
     r.post('/push-subscriptions', async (req) => {
       const b = z.object({ endpoint: z.string().max(1000).refine(validPushEndpoint, 'Unsupported push service'), keys: z.object({ p256dh: z.string().max(200), auth: z.string().max(100) }) }).parse(req.body);
       // A browser belongs to whoever subscribed last, so a shared laptop does not leak another person's reminders.
@@ -233,9 +233,9 @@ async function api(app: FastifyInstance) {
     });
 
     // ── Wealth ──
-    r.get('/dashboard', async (req) => { const { month } = z.object({ month: DateStr.optional() }).parse(req.query); return asUser(req.ctx, async (c) => { const d = await dashboard(c, req.ctx, month); await saveSnapshot(c, req.ctx, d); return d; }); });
-    r.get('/snapshots', async (req) => asUser(req.ctx, async (c) => (await c.query('select * from monthly_health_snapshots order by month desc limit 24')).rows));
-    r.get('/wealth', async (req) => asUser(req.ctx, async (c) => {
+    r.get('/dashboard', async (req) => { const { month } = z.object({ month: DateStr.optional() }).parse(req.query); return asReader(req.ctx, async (c) => { const d = await dashboard(c, req.ctx, month); await saveSnapshot(c, req.ctx, d); return d; }); });
+    r.get('/snapshots', async (req) => asReader(req.ctx, async (c) => (await c.query('select * from monthly_health_snapshots order by month desc limit 24')).rows));
+    r.get('/wealth', async (req) => asReader(req.ctx, async (c) => {
       const s = await settings(c), loans = (await c.query('select * from loans order by created_at')).rows.map((l) => ({ ...l, advice: loanAdvice(l, req.ctx.today, { SORA_3M: s.sora3mPct, OPR: s.oprPct }) }));
       return { netWorth: await netWorth(c, req.ctx.today), properties: await propertyReport(c, req.ctx.today), loans, settings: s };
     }));
@@ -247,10 +247,10 @@ async function api(app: FastifyInstance) {
 
     // ── Copilot, audit, export ──
     r.post('/v1/ai/query', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req) => ask(req.ctx, z.object({ question: z.string().trim().min(2).max(500) }).parse(req.body).question));
-    r.get('/audit', async (req) => asUser(req.ctx, async (c) => (await c.query('select l.*, u.display_name as actor from audit_logs l left join users u on u.id = l.actor_id order by at desc limit 100')).rows));
+    r.get('/audit', async (req) => asReader(req.ctx, async (c) => (await c.query('select l.*, u.display_name as actor from audit_logs l left join users u on u.id = l.actor_id order by at desc limit 100')).rows));
     r.get('/export', async (req, reply) => {
       const q = z.object({ format: z.enum(['json', 'csv']).default('json'), table: z.enum(EXPORT as [string, ...string[]]).default('transactions') }).parse(req.query);
-      const data = await asUser(req.ctx, async (c) => { const out: Record<string, any[]> = {}; for (const t of q.format === 'csv' ? [q.table] : EXPORT) out[t] = (await c.query(`select * from ${t}`)).rows; return out; });
+      const data = await asReader(req.ctx, async (c) => { const out: Record<string, any[]> = {}; for (const t of q.format === 'csv' ? [q.table] : EXPORT) out[t] = (await c.query(`select * from ${t}`)).rows; return out; });
       reply.header('content-disposition', `attachment; filename="${q.format === 'csv' ? q.table : 'family-wealth'}-${req.ctx.today}.${q.format}"`);
       return reply.type(q.format === 'csv' ? 'text/csv; charset=utf-8' : 'application/json').send(q.format === 'csv' ? '\uFEFF' + toCsv(data[q.table]) : JSON.stringify({ exportedAt: new Date().toISOString(), ...data }, null, 1));
     });

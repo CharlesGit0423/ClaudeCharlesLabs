@@ -1,5 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { asSystem, asUser } from '../src/db.ts';
+import { asReader, asSystem, asUser } from '../src/db.ts';
 import { outbox } from '../src/mail.ts';
 import { runRecurring } from '../src/recurring.ts';
 import { runReminders, type Sender } from '../src/reminders.ts';
@@ -175,8 +175,42 @@ describe('privacy', () => {
     await member('PATCH', `/accounts/${pub.id}`, { name: 'Mine now' }, 403);
     await member('PATCH', '/settings', { opportunityCostPct: 1 }, 403);
   });
-  it('hides members’ private wallets from the admin too', async () => {
-    await account(member, { name: 'Pocket', kind: 'cash' }); expect(await admin('GET', '/accounts')).toHaveLength(0);
+  it('lets the admin view members’ private records everywhere, but not other members', async () => {
+    const other = client(); await admin('POST', '/members', { name: 'Other', email: 'other@test.sg' });
+    await other('POST', '/auth/password/reset', { token: outbox.at(-1)!.links![0].url.split('#')[1], password: PW });
+    const a = await account(member, { name: 'Pocket', kind: 'cash', opening_balance: 500 });
+    await member('POST', '/transactions', { date: today, description: 'Comics', amount: 20, categoryId: cat('Shopping & Other'), accountId: a.id });
+    await member('POST', '/assets', { name: 'Own shares', kind: 'stock', symbol: 'D05.SI', quantity: 1, unit_price: 40 });
+    await member('POST', '/properties', { name: 'Studio', country: 'SG', currency: 'SGD', market_value: 1e5 });
+    const seen: [string, string][] = [['/accounts', 'Pocket'], ['/balances', 'Pocket'], ['/transactions', 'Comics'], ['/assets', 'Own shares'], ['/properties', 'Studio'], ['/wealth', 'Studio'], ['/dashboard', 'Own shares'], ['/audit', 'Comics'], ['/export', 'Comics']];
+    for (const [p, w] of seen) {
+      expect(JSON.stringify(await admin('GET', p)), `admin ${p}`).toContain(w);
+      const s = JSON.stringify(await other('GET', p)); for (const [, v] of seen) expect(s, `${p} leaks ${v}`).not.toContain(v);
+    }
+    expect((await admin('POST', '/v1/ai/query', { question: 'How much did we spend this month?' })).rows[0].spending_sgd).toBe(20);
+    expect((await other('POST', '/v1/ai/query', { question: 'How much did we spend this month?' })).rows[0].spending_sgd).toBe(0);
+    // The setting that widens reads does nothing for a member.
+    const me = (await member('GET', '/members')).find((m: any) => m.name === 'Other'), hh = a.household_id;
+    expect(await asReader({ userId: me.id, householdId: hh, role: 'member', timezone: 'UTC', today }, async (c) => (await c.query('select * from accounts')).rowCount)).toBe(0);
+  });
+  it('never lets the admin change members’ private records', async () => {
+    const a = await account(member, { name: 'Pocket', kind: 'cash' }), p = await member('POST', '/properties', { name: 'Studio', country: 'SG', currency: 'SGD', market_value: 1e5 });
+    const t = await member('POST', '/transactions', { date: today, description: 'Comics', amount: 20, categoryId: cat('Shopping & Other'), accountId: a.id });
+    const r = await member('POST', '/reminder-policies', { title: 'Gym', next_due_date: day(3) }), f = await member('POST', '/sinking-funds', { name: 'Trip', target_amount: 100, due_date: day(90), cadence_months: 12 });
+    for (const [u, b] of [[`/accounts/${a.id}`, { name: 'x' }], [`/transactions/${t.id}`, { description: 'x' }], [`/properties/${p.id}`, { market_value: 1 }], [`/reminder-policies/${r.id}`, { title: 'x' }], [`/sinking-funds/${f.id}`, { name: 'x' }]] as const) { await admin('PATCH', u, b, 404); await admin('DELETE', u, undefined, 404); }
+    await admin('POST', `/reminder-policies/${r.id}/paid`, {}, 404); await admin('POST', `/sinking-funds/${f.id}/paid`, { amount: 1 }, 404); await admin('POST', `/transactions/${t.id}/installments`, { months: 3 }, 404);
+    await admin('POST', '/transactions', { date: today, description: 'x', amount: 1, categoryId: cat('Grocery'), accountId: a.id }, 422);
+    await upload(admin, a.id, 'a.csv', csv([[today, 'X', '1.00']]), '', 404);
+    expect((await member('GET', '/transactions')).map((x: any) => x.description)).toEqual(['Comics']);
+    expect((await member('GET', '/accounts'))[0].name).toBe('Pocket');
+  });
+  it('does not match the admin’s statement to a member’s private entry, or ask the admin to confirm it', async () => {
+    await member('POST', '/transactions', { date: today, description: 'NTUC FairPrice', amount: 42, categoryId: cat('Grocery') }); // no account set
+    await member('POST', '/recurring-rules', { name: 'Phone', type: 'expense', posting_mode: 'review', amount: 30, category_id: cat('Grocery'), interval_months: 1, anchor_date: today });
+    const card = await account(admin, {}), imp = await upload(admin, card.id, 'a.csv', csv([[today, 'NTUC FairPrice', '42.00']]));
+    expect(imp.lines[0]).toMatchObject({ action: 'create', match_transaction_id: null });
+    await admin('POST', `/imports/${imp.id}/commit`); expect(await spend(admin)).toBe(84); expect(await spend(member)).toBe(42);
+    expect((await admin('GET', '/dashboard')).pending).toBe(0); expect((await member('GET', '/dashboard')).pending).toBe(1);
   });
   it('isolates households at the database level', async () => {
     await account(admin, { visibility: 'shared_household' });

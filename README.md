@@ -39,6 +39,7 @@ For UI work run `npm run dev` and `npm run dev:web` together, and set `APP_URL=h
 ## How it works
 
 - `server/migrations/001_schema.sql`: tables, RLS policies, FX lock, audit triggers. Every request runs as a restricted role with the user's identity set, so privacy is enforced by the database.
+- **Who sees what:** members see their own records and shared ones. The household admin can also view, but not change, members' private records, and the admin's totals, Copilot answers and exports include them (`002_admin_read_all.sql`). Uploaded statement drafts, Copilot history and learned merchants stay personal.
 - `server/src/imports.ts`: statement matching, commit and rollback. `ledger.ts`: money rules. `reminders.ts`, `recurring.ts`: idempotent hourly jobs. `wealth.ts`: loan and ROE formulas. `copilot.ts`: turns a question into a fixed plan, then parameterised SQL under a SELECT-only role.
 - `web/src`: React PWA. Offline it only captures new spending; your figures are never stored on the device.
 

@@ -58,7 +58,8 @@ export async function dashboard(c: Db, x: Ctx, month = monthStart(x.today)) {
     return { group: g, category: cat, now, average: a, change: a === null ? null : round2(now - a) };
   }).filter((k) => k.now || k.average).sort((a, b) => b.now - a.now);
 
-  const pending = (await c.query(`select count(*)::int n from transactions where status = 'pending_review'`)).rows[0].n;
+  // Only drafts this person can confirm; the admin can see members' private ones but not change them.
+  const pending = (await c.query(`select count(*)::int n from transactions where status = 'pending_review' and (owner_id = app_user() or visibility = 'shared_household')`)).rows[0].n;
   const set = await settings(c);
   const loans = (await c.query('select * from loans')).rows.map((l) => ({ name: l.name, currency: l.currency, ...loanAdvice(l, x.today, { SORA_3M: set.sora3mPct, OPR: set.oprPct }) }));
   const health = healthScore({ savingsRate, fixedRatio, sinking, pace, runwayMonths });

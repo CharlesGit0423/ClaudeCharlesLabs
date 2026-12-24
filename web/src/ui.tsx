@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useData } from './api';
 
 export const Toast = createContext<(m: string, undo?: () => void) => void>(() => {});
 export const useToast = () => useContext(Toast);
@@ -53,4 +54,10 @@ export function Form({ fields, initial = {}, submit, onSubmit, extra }: { fields
 export const Options = ({ opts }: { opts: NonNullable<Field['opts']> }) => <>{opts.map((o) => Array.isArray(o) ? <option key={o[0]} value={o[0]}>{o[1]}</option> : <optgroup key={o.group} label={o.group}>{o.items.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</optgroup>)}</>;
 export const catOpts = (cats: any[] = [], kind?: string) => { const m = new Map<string, [string, string][]>(); for (const c of cats) if (!kind || c.kind === kind) m.set(c.group_name, [...(m.get(c.group_name) ?? []), [c.id, c.name]]); return [...m].map(([group, items]) => ({ group, items })); };
 export const CUR: [string, string][] = [['SGD', 'SGD'], ['MYR', 'MYR'], ['USD', 'USD']];
-export const VIS: Field = { k: 'visibility', label: 'Who can see this', type: 'select', def: 'private', opts: [['private', 'Only me'], ['shared_household', 'Whole household']] };
+export const visField = (me: Me): Field => ({ k: 'visibility', label: 'Who can see this', type: 'select', def: 'private', opts: [['private', me.role === 'admin' ? 'Only me' : 'Me and the household admin'], ['shared_household', 'Whole household']] });
+/** The admin can see members' private records but not change them. `mine` says whether a record can be used here; `open` edits it or explains why not. */
+export function useAccess() {
+  const { me } = useMe(), toast = useToast(), members = useData(me.role === 'admin' ? '/members' : null).data;
+  const mine = (r: any) => !r.owner_id || r.owner_id === me.id || r.visibility === 'shared_household', who = (r: any) => members?.find((m: any) => m.id === r.owner_id)?.name ?? 'a member';
+  return { mine, open: (r: any, edit: (r: any) => void) => mine(r) ? edit(r) : toast(`Private to ${who(r)}. You can view it but not change it.`), tag: (r: any) => mine(r) ? null : <Tag><Icon n="lock" />Private to {who(r)}</Tag> };
+}

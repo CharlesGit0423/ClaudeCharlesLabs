@@ -207,7 +207,7 @@ export default async function authRoutes(app: FastifyInstance) {
       const id = ex?.id ?? (await c.query(`insert into users (household_id, email, display_name, role, timezone) values ($1,$2,$3,'member',$4) returning id`, [req.ctx.householdId, b.email, b.name, req.ctx.timezone])).rows[0].id;
       return issueToken(c, id, 'invite', '7 days');
     });
-    await sendMail({ to: b.email, subject: 'You are invited to the family wealth app', text: `${req.session!.user.display_name} invited you to join the household. Your private accounts stay private to you.`, links: [{ label: 'Accept and set password', url: `${config.appUrl}/reset-password#${token}` }] });
+    await sendMail({ to: b.email, subject: 'You are invited to the family wealth app', text: `${req.session!.user.display_name} invited you to join the household. Other members cannot see accounts you mark private, but the household admin can view them.`, links: [{ label: 'Accept and set password', url: `${config.appUrl}/reset-password#${token}` }] });
     return { ok: true };
   });
   app.get('/members', { preHandler: requireUnlocked }, async (req) => asUser(req.ctx, async (c) => (await c.query('select id, display_name as name, email, role from users order by created_at')).rows));
