@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, useLocation, useSearch } from 'wouter';
-import { authEvents, del, localDate, money, monthName, nice, outbox, patch, pct, post, syncOutbox, toTxn, useData, type Queued } from './api';
+import { authEvents, del, localDate, money, monthName, newId, nice, outbox, patch, pct, post, syncOutbox, toTxn, useData, type Queued } from './api';
 import { CategoryBars, TrendChart } from './charts';
 import { catOpts, CUR, Dialog, Empty, Err, Form, Icon, Options, Section, Tag, useMe, useAccess, useToast, visField } from './ui';
 
@@ -13,20 +13,20 @@ export function QuickAdd({ onAdded }: { onAdded: () => void }) {
   const parse = async (t: string, q?: Queued) => {
     setErr('');
     try { const r = await post('/quick-add/parse', { text: t, on: q?.on }); setP(r); setCat(r.categoryId ?? ''); setQid(q?.id ?? null); }
-    catch (e: any) { if (e.code !== 'offline') return setErr(e.message); await outbox.add({ id: crypto.randomUUID(), userId: me.id, text: t, on: localDate() }); setText(''); toast('Saved on this device. It will be added when you are online.'); }
+    catch (e: any) { if (e.code !== 'offline') return setErr(e.message); await outbox.add({ id: newId(), userId: me.id, text: t, on: localDate() }); setText(''); toast('Saved on this device. It will be added when you are online.'); }
   };
   const save = async (body: any) => {
     try { const t = await post('/transactions', body); if (qid) await outbox.remove(qid); setP(null); setText(''); setQid(null); onAdded(); presets.reload(); toast(`Added ${money(t.original_amount, t.original_currency)} to ${cats?.find((c: any) => c.id === t.category_id)?.name}`, async () => { await del(`/transactions/${t.id}`); onAdded(); }); } catch (e: any) { setErr(e.message); }
   };
   const [sgd, setSgd] = useState(''); useEffect(() => setSgd(''), [p]);
   return <section className="card quick" aria-label="Quick add"><form onSubmit={(e) => { e.preventDefault(); parse(text); }}><input aria-label="What did you spend?" placeholder="JB Lotus 245 myr" value={text} onChange={(e) => { setText(e.target.value); setP(null); }} required maxLength={200} /><button className="primary">Add</button></form>
-    {p ? <form className="confirm" onSubmit={(e) => { e.preventDefault(); localStorage.setItem('acct', validAcct); save(toTxn(p, qid ?? crypto.randomUUID(), cat, { accountId: validAcct || null, ...(sgd ? { sgdAmount: Number(sgd) } : {}) })); }}>
+    {p ? <form className="confirm" onSubmit={(e) => { e.preventDefault(); localStorage.setItem('acct', validAcct); save(toTxn(p, qid ?? newId(), cat, { accountId: validAcct || null, ...(sgd ? { sgdAmount: Number(sgd) } : {}) })); }}>
       <div><b>{p.description}</b><br /><span>{money(p.amount, p.currency)}{p.currency !== 'SGD' && p.sgd ? ` ≈ ${money(p.sgd)}` : ''}</span><small> on {nice(p.date)}</small></div>
       <div className="field"><label htmlFor="qc">Category</label><select id="qc" required value={cat} onChange={(e) => setCat(e.target.value)}><option value="">Choose…</option><Options opts={catOpts(cats, 'expense')} /></select></div>
       <div className="field"><label htmlFor="qa">Paid from</label><select id="qa" value={validAcct} onChange={(e) => setAcct(e.target.value)}><option value="">Not set</option><Options opts={mine.map((a: any) => [a.id, a.name])} /></select></div>
       {p.currency !== 'SGD' && !p.sgd && <div className="field"><label htmlFor="qs">SGD charged</label><input id="qs" required type="number" step="0.01" value={sgd} onChange={(e) => setSgd(e.target.value)} /></div>}
       <button className="primary">Save</button></form>
-      : presets.data?.length > 0 && <div className="chips" aria-label="Malaysia presets">{presets.data.map((x: any) => <button key={x.description} onClick={() => save({ id: crypto.randomUUID(), date: me.today, description: x.description, amount: x.amount, currency: x.currency, categoryId: x.category_id, accountId: x.account_id, country: 'MY', origin: 'quick_add' })}>{x.description} {money(x.amount, x.currency, 0)}</button>)}</div>}
+      : presets.data?.length > 0 && <div className="chips" aria-label="Malaysia presets">{presets.data.map((x: any) => <button key={x.description} onClick={() => save({ id: newId(), date: me.today, description: x.description, amount: x.amount, currency: x.currency, categoryId: x.category_id, accountId: x.account_id, country: 'MY', origin: 'quick_add' })}>{x.description} {money(x.amount, x.currency, 0)}</button>)}</div>}
     <Err>{err}</Err>
     {queue.map((q) => <div className="row" key={q.id}><div className="t">{q.text}<small>{q.error ?? (q.needsCategory ? 'Captured offline. Choose a category.' : 'Waiting for a connection')}</small></div><div className="btns">{q.needsCategory && <button onClick={() => { setText(q.text); parse(q.text, q); }}>Finish</button>}<button className="ghost" onClick={() => outbox.remove(q.id)}>Discard</button></div></div>)}
   </section>;
