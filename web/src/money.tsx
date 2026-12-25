@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, useLocation, useSearch } from 'wouter';
 import { authEvents, del, localDate, money, monthName, newId, nice, outbox, patch, pct, post, syncOutbox, toTxn, useData, type Queued } from './api';
 import { CategoryBars, TrendChart } from './charts';
+import { Alerts } from './phase2';
 import { acctName, catOpts, CUR, Dialog, Empty, Err, Form, Icon, Options, PAY, payName, Section, Tag, useMe, useAccess, useToast, visField } from './ui';
 
 export function QuickAdd({ onAdded }: { onAdded: () => void }) {
@@ -41,6 +42,7 @@ export function Home() {
   const blank = !d.netWorth.items.length && !d.trend.some((t: any) => t.income || t.outflow);
   return <><div className="head"><h1>{monthName(d.month, true)}</h1><div><button onClick={() => setMonth(shift(-1))}>Previous</button> <button disabled={d.isNow} onClick={() => setMonth(shift(1))}>Next</button></div></div>
     <QuickAdd onAdded={reload} />
+    {d.isNow && <Alerts key={d.outflow} />}
     {!me.hasPin && <div className="banner"><span>Add a PIN so this device locks after 15 minutes.</span><Link href="/settings">Set a PIN</Link></div>}
     {blank ? <Section title="Start here"><ol><li><Link href="/settings">Add your bank accounts and cards</Link></li><li><Link href="/plans">Set up recurring bills once</Link></li><li><Link href="/import">Import a card statement</Link></li><li><Link href="/wealth">Add property, loans, CPF and stocks</Link></li></ol></Section> : <>
       <section className="card hero"><div><p className="muted">Net worth</p><p className="big">{money(d.netWorth.net, 'SGD', 0)}</p><p className="muted">{money(d.netWorth.assets, 'SGD', 0)} assets, {money(d.netWorth.liabilities, 'SGD', 0)} liabilities{me.role === 'admin' && '. Includes members’ private accounts'}</p>{d.netWorth.missingFx.length > 0 && <Err>No FX rate for {d.netWorth.missingFx.join(', ')} yet, so those balances are left out.</Err>}

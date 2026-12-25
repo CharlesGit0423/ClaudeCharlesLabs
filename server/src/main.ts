@@ -1,5 +1,6 @@
 import { buildApp } from './app.ts';
 import { config } from './config.ts';
+import { runAlerts } from './alerts.ts';
 import { asSystem, pool } from './db.ts';
 import { fxToSgd, refreshStockPrices } from './market.ts';
 import { migrate } from './migrate.ts';
@@ -21,6 +22,7 @@ async function tick() {
   await job('Stock prices', refreshStockPrices);
   await job('Recurring bills', () => runRecurring());
   await job('Reminders', () => runReminders());
+  await job('Alerts', () => runAlerts());
   await job('Session cleanup', () => asSystem((c) => c.query(`delete from sessions where expires_at < now()`)));
   busy = false;
 }

@@ -74,7 +74,9 @@ export function growthFromHistory(h: { valued_on: string; market_value: number }
   return days < 180 ? null : round2(((b.market_value / a.market_value) ** (365 / days) - 1) * 100);
 }
 
-export const DEFAULTS = { opportunityCostPct: 4, myrDriftPct: 0, sora3mPct: undefined as number | undefined, oprPct: undefined as number | undefined };
+export const DEFAULTS = { opportunityCostPct: 4, myrDriftPct: 0, sora3mPct: undefined as number | undefined, oprPct: undefined as number | undefined,
+  // Forecast and protection
+  cashFloor: 0, maxFixedPct: 60, soleBreadwinner: true, essentialMonthly: null as number | null, annualIncome: null as number | null, lifeMultiple: 9, ciMultiple: 4 };
 export async function settings(c: Db) { return { ...DEFAULTS, ...(await c.query('select settings from households')).rows[0]?.settings } as typeof DEFAULTS; }
 
 export async function propertyReport(c: Db, today: string) {

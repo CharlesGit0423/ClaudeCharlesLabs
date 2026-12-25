@@ -14,6 +14,6 @@ self.addEventListener('fetch', (e) => {
 });
 self.addEventListener('push', (e) => {
   const m = e.data.json();
-  e.waitUntil(self.registration.showNotification(m.title, { body: m.body, icon: '/icon-192.png', tag: m.title, data: m, actions: [{ action: 'pay', title: 'Mark paid' }, { action: 'snooze', title: 'Snooze 3 days' }] }));
+  e.waitUntil(self.registration.showNotification(m.title, { body: m.body, icon: '/icon-192.png', tag: m.title, data: m, actions: m.pay ? [{ action: 'pay', title: 'Mark paid' }, { action: 'snooze', title: 'Snooze 3 days' }] : [] }));
 });
 self.addEventListener('notificationclick', (e) => { e.notification.close(); e.waitUntil(self.clients.openWindow(e.notification.data[e.action] || e.notification.data.open)); });
