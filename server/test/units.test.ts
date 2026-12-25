@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { compile, planByRules } from '../src/copilot.ts';
 import { compareRefinance, eirOfFlows, loanCost, prepay, schedule } from '../src/decisions.ts';
 import { project } from '../src/forecast.ts';
+import { billFor, cutOff, dueDate, likelyLate, type Schedule } from '../src/bills.ts';
 import { parseQuickAdd, sliceAmount } from '../src/ledger.ts';
 import { redact } from '../src/llm.ts';
 import { parseChart } from '../src/market.ts';
@@ -150,5 +151,21 @@ describe('forecast and loan decisions', () => {
   });
   it('shortens the loan when a yearly bonus goes in', () => {
     const r = prepay({ balance: 12000, months: 12, ratePct: 0, interestOnlyMonths: 0 }, { amount: 3000, firstMonth: 1, yearly: true }); expect(r).toMatchObject({ monthlyPayment: 1000, monthsNow: 12, monthsWith: 9, monthsSaved: 3, interestSaved: 0 });
+  });
+});
+
+describe('card bills', () => {
+  const s = (statement_day: number, due_day: number, set: [string, { cut_off: string | null; due_date: string | null }][] = []): Schedule => ({ statement_day, due_day, set: new Map(set) });
+  it('puts the cut-off day on this bill and the day after on the next', () => {
+    const k = s(25, 15); expect(billFor(k, '2026-12-25')).toBe('2026-12-01'); expect(billFor(k, '2026-12-26')).toBe('2027-01-01'); expect(dueDate(k, '2026-12-01')).toBe('2027-01-15'); expect(dueDate(s(1, 22), '2026-12-01')).toBe('2026-12-22');
+  });
+  it('handles short months and one-month changes', () => {
+    const k = s(31, 31, [['2026-12-01', { cut_off: '2026-12-28', due_date: '2027-01-20' }]]); expect(cutOff(k, '2027-02-01')).toBe('2027-02-28'); expect(dueDate(k, '2027-02-01')).toBe('2027-03-31');
+    expect(billFor(k, '2026-12-29')).toBe('2027-01-01'); expect(billFor(k, '2026-12-28')).toBe('2026-12-01'); expect(dueDate(k, '2026-12-01')).toBe('2027-01-20');
+    expect(billFor(s(25, 15, [['2026-12-01', { cut_off: '2027-01-02', due_date: null }]]), '2027-01-01')).toBe('2026-12-01');
+  });
+  it('finds the purchases that explain a difference', () => {
+    const i = (id: string, date: string, amount: number) => ({ id, date, amount }), all = [i('a', '2026-12-20', 30), i('b', '2026-12-24', 30), i('c', '2026-12-25', 12.35), i('d', '2026-12-22', 17.65), i('r', '2026-12-25', -5)];
+    expect(likelyLate(all, 30).map((x) => x.id)).toEqual(['b']); expect(likelyLate(all, 42.35).map((x) => x.id).sort()).toEqual(['b', 'c']); expect(likelyLate(all, 9.99)).toEqual([]); expect(likelyLate(all, 0)).toEqual([]);
   });
 });

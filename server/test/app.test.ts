@@ -502,3 +502,79 @@ describe('alerts', () => {
     await asSystem((c) => c.query('delete from alert_log')); await admin('PATCH', '/alerts/settings', { notify: false, myr_per_sgd: null }); await run(); expect(got).toHaveLength(n);
   });
 });
+
+describe('card bills', () => {
+  // The bill was cut 6 days ago and is due in 9.
+  const M = monthStart(day(-6)), N = addMonths(M, 1), dom = (n: number) => Number(day(n).slice(8));
+  const buy = (c: Client, accountId: string, n: number, description: string, amount: number, o = {}) => c('POST', '/transactions', { date: day(n), description, amount, categoryId: cat('Grocery'), accountId, ...o });
+  const setup = async (o = {}) => {
+    const card = await account(admin, { name: 'UOB', statement_day: dom(-6), due_day: dom(9), ...o }), bank = await account(admin, { name: 'DBS', kind: 'bank', opening_balance: 5000 });
+    const t = { old: await buy(admin, card.id, -20, 'Ikea', 300), mid: await buy(admin, card.id, -10, 'Cold Storage', 80), late: await buy(admin, card.id, -7, 'Klook', 120.5), cut: await buy(admin, card.id, -6, 'Shell', 45.25), after: await buy(admin, card.id, -5, 'Grab', 60) };
+    return { card, bank, t, url: `/card-bills/${card.id}/${M}`, next: `/card-bills/${card.id}/${N}` };
+  };
+  it('totals each bill by cut-off and says when to pay', async () => {
+    const { card, url } = await setup(); await buy(admin, card.id, -8, 'Refund', -20);
+    const [k] = await admin('GET', '/card-bills'); expect(k.open).toBe(N); expect(k.bills.map((b: any) => [b.month, b.toPay, b.status])).toEqual([[M, 525.75, 'due'], [N, 60, 'open']]);
+    expect(await admin('GET', url)).toMatchObject({ cutOff: day(-6), due: day(9), daysToDue: 9, bankAmount: null, difference: 0 });
+    expect((await admin('GET', url)).items.filter((i: any) => i.near).map((i: any) => i.description)).toEqual(['Shell', 'Klook', 'Refund']);
+  });
+  it('spots a purchase settled after the cut-off and moves it to the next bill', async () => {
+    const { t, url, next } = await setup();
+    const b = await admin('PATCH', url, { bank_amount: 425.25 }); expect(b).toMatchObject({ toPay: 425.25, entries: 545.75, difference: 120.5, suggest: { to: N } }); expect(b.suggest.items.map((i: any) => i.id)).toEqual([t.late.id]);
+    await admin('POST', `${next}/move`, { ids: [t.late.id] });
+    expect(await admin('GET', url)).toMatchObject({ entries: 425.25, difference: 0 }); const n = await admin('GET', next); expect(n).toMatchObject({ entries: 180.5 }); expect(n.items.find((i: any) => i.id === t.late.id)).toMatchObject({ carried: true, date: day(-7) });
+    expect(await spend(admin)).toBeGreaterThan(0); // the purchase keeps its own date
+    // Moved one too many: the app offers to bring it back.
+    const c = await admin('PATCH', url, { bank_amount: 545.75 }); expect(c.suggest).toMatchObject({ to: M }); expect(c.suggest.items.map((i: any) => i.id)).toEqual([t.late.id]);
+    await admin('POST', `${url}/move`, { ids: [t.late.id] }); expect(await admin('GET', url)).toMatchObject({ entries: 545.75, difference: 0 });
+    await admin('POST', `${url}/move`, { ids: [t.after.id] }, 422); // bought after this bill was cut
+  });
+  it('lets one month have its own dates', async () => {
+    const { url, next } = await setup(); const b = await admin('PATCH', url, { cut_off: day(-8), due_date: day(5) }); expect(b).toMatchObject({ entries: 380, due: day(5), usualDates: false }); expect((await admin('GET', next)).entries).toBe(225.75);
+    await admin('PATCH', url, { due_date: day(-9) }, 422); await admin('PATCH', url, { cut_off: day(-60) }, 422);
+    expect(await admin('PATCH', url, { cut_off: null, due_date: null })).toMatchObject({ entries: 545.75, due: day(9) });
+  });
+  it('settles bills from the bank’s own statement, and undoes it on roll back', async () => {
+    const { card, t, url, next } = await setup(); const before = await admin('GET', url);
+    const file = csv([[day(-20), 'IKEA', '300.00'], [day(-10), 'COLD STORAGE', '80.00'], [day(-6), 'SHELL', '45.25'], [day(-15), 'ANNUAL FEE NETFLIX', '20.00']]), imp = await upload(admin, card.id, 'b.csv', file, '', 200, M);
+    await admin('PATCH', `/imports/${imp.id}/lines`, { ids: imp.lines.filter((l: any) => l.needs_review).map((l: any) => l.id), category_id: cat('Streaming') }).catch(() => {}); await admin('POST', `/imports/${imp.id}/commit`);
+    const b = await admin('GET', url); expect(b.unlisted).toEqual([t.late.id]); expect(b.items.filter((i: any) => i.confirmed)).toHaveLength(4);
+    await admin('POST', `${next}/move`, { ids: b.unlisted }); expect((await admin('GET', url)).entries).toBe(445.25);
+    // The next month's file repeats a line already imported: it stays on the bill that listed it last.
+    const again = await upload(admin, card.id, 'c.csv', file, '', 200, M); expect(again.lines.every((l: any) => l.action === 'skip')).toBe(true); await admin('POST', `/imports/${again.id}/commit`); expect((await admin('GET', url)).entries).toBe(445.25);
+    await admin('POST', `/imports/${again.id}/rollback`); await admin('POST', `/imports/${imp.id}/rollback`); await admin('POST', `${url}/move`, { ids: [t.late.id] });
+    expect((await admin('GET', url)).items).toEqual(before.items);
+    const plain = await account(admin, { name: 'No dates' }); await upload(admin, plain.id, 'd.csv', file, '', 422, M);
+  });
+  it('tracks payments, including one made after the next cut-off', async () => {
+    const { bank, card, url } = await setup();
+    await admin('POST', '/transactions', { type: 'transfer', date: day(-2), description: 'Part payment', amount: 200, accountId: bank.id, transferAccountId: card.id }); expect(await admin('GET', url)).toMatchObject({ paid: 200, remaining: 345.75, status: 'due' });
+    await admin('POST', `${url}/pay`, { amount: 345.75, date: day(1), fromAccountId: bank.id }, 422); await admin('POST', `${url}/pay`, { amount: 345.75, date: today, fromAccountId: card.id }, 422);
+    await admin('POST', `${url}/pay`, { amount: 345.75, date: today, fromAccountId: bank.id }); expect(await admin('GET', url)).toMatchObject({ remaining: 0, status: 'paid' });
+    expect((await admin('GET', '/balances')).find((a: any) => a.id === bank.id).balance).toBe(4454.25);
+    // Payments typed on the bank side of an imported card file count too.
+    const old = `/card-bills/${card.id}/${addMonths(M, -1)}`; await admin('PATCH', old, { bank_amount: 50 }); expect((await admin('GET', old)).status).toBe('late'); await admin('POST', `${old}/pay`, { amount: 50, date: today, fromAccountId: bank.id }); expect((await admin('GET', old)).status).toBe('paid'); expect((await admin('GET', url)).paid).toBe(545.75);
+  });
+  it('converts foreign purchases and leaves out drafts and split purchases', async () => {
+    const { card, url } = await setup(); await buy(admin, card.id, -9, 'JB Lotus', 100, { currency: 'MYR' }); const big = await buy(admin, card.id, -9, 'TV', 1200); await admin('POST', `/transactions/${big.id}/installments`, { months: 12, fee: 0 });
+    await asSystem((c) => c.query(`insert into transactions (household_id, owner_id, account_id, category_id, type, status, txn_date, description, original_amount, original_currency, fx_rate_to_sgd, converted_sgd_amount) select household_id, owner_id, id, $2, 'expense', 'pending_review', $3, 'Power', 99, 'SGD', 1, 0 from accounts where id = $1`, [card.id, cat('Utilities'), day(-9)]));
+    const b = await admin('GET', url); expect(b.entries).toBe(545.75 + 30 + 100); expect(b.items.filter((i: any) => i.draft)).toHaveLength(1);
+  });
+  it('drops a move when the purchase changes card or date', async () => {
+    const { t, card, url, next } = await setup(); await admin('POST', `${next}/move`, { ids: [t.late.id] }); await admin('PATCH', `/transactions/${t.late.id}`, { description: 'Klook tickets' }); expect((await admin('GET', next)).entries).toBe(180.5);
+    await admin('PATCH', `/transactions/${t.late.id}`, { date: day(-8) }); expect((await admin('GET', url)).entries).toBe(545.75);
+    const other = await account(admin, { name: 'Citi', statement_day: 1, due_day: 20 }); await admin('POST', `/card-bills/${other.id}/${N}/move`, { ids: [t.late.id] }, 404); expect(card.id).not.toBe(other.id);
+  });
+  it('reminds a week ahead and puts the bill on its due date in the forecast', async () => {
+    const { url } = await setup({ due_day: dom(6) }); await admin('PATCH', url, { bank_amount: 545.75 });
+    const a = (await admin('GET', '/alerts')).filter((x: Alert) => x.key.startsWith('card:')); expect(a).toHaveLength(1); expect(a[0]).toMatchObject({ title: 'UOB bill is due in 6 days', level: 'warn' }); expect(a[0].detail).toMatch(/^Pay S\$545\.75 by/); expect(a[0].detail).not.toMatch(/check it/);
+    const items = (await admin('GET', '/v1/forecast/12m')).months.flatMap((m: any) => m.items).filter((i: any) => i.kind === 'card'); expect(items.map((i: any) => [i.date, i.amount]).slice(0, 1)).toEqual([[day(6), -545.75]]); expect(items.reduce((s: number, i: any) => s + i.amount, 0)).toBeCloseTo(-605.75, 2);
+  });
+  it('keeps a private card’s bills private', async () => {
+    const { card, url, next, t } = await setup(); expect(await member('GET', '/card-bills')).toEqual([]); await member('GET', url, undefined, 404); await member('PATCH', url, { bank_amount: 1 }, 404); await member('POST', `${next}/move`, { ids: [t.late.id] }, 404);
+    expect((await member('GET', '/alerts')).some((a: Alert) => a.key.startsWith('card:'))).toBe(false); expect(await member('GET', '/export?table=card_bills&format=csv')).toBeDefined();
+    const mine = await account(member, { name: 'Hers', statement_day: dom(-6), due_day: dom(3) }); await buy(member, mine.id, -8, 'Shoes', 70); const view = `/card-bills/${mine.id}/${M}`;
+    expect((await admin('GET', view)).entries).toBe(70); await admin('PATCH', view, { bank_amount: 1 }, 404); expect((await admin('GET', '/alerts')).some((a: Alert) => a.key.includes(mine.id))).toBe(false);
+    await admin('PATCH', `/accounts/${card.id}`, { visibility: 'shared_household' }); expect((await member('GET', url)).entries).toBe(545.75);
+  });
+});

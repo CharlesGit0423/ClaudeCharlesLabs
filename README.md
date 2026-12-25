@@ -67,9 +67,10 @@ Do not put PostgreSQL's data folder in OneDrive or another synced folder; syncin
 - `server/src/imports.ts`: statement matching, commit and rollback. `ledger.ts`: money rules. `reminders.ts`, `recurring.ts`: idempotent hourly jobs. `wealth.ts`: loan and ROE formulas. `copilot.ts`: turns a question into a fixed plan, then parameterised SQL under a SELECT-only role.
 - `web/src`: React PWA. Offline it only captures new spending; your figures are never stored on the device.
 
-## Forecast, loans and protection
+## Forecast, card bills, loans and protection
 
 - **Forecast** is month-end cash for this month and the next 12: cash now, plus regular income, minus each bill in the month it is due, minus average everyday spending. It warns below your cash floor. "Can I afford this?" never saves anything.
+- **Card bills** groups purchases by each card's cut-off date and shows how much to pay and by when. Set the usual days once; any single month can have its own dates. A purchase the bank settled after the cut-off can be moved to the next bill: enter the bank's total and the app looks for the purchases that explain the difference, or import the bank's bill and it lists exactly what was left out. Moving a purchase never changes its date or your monthly spending.
 - **Loan checks** judge personal loans on EIR with all fees, never the flat rate. Refinancing shows the payment change and the true saving separately.
 - **Protection** shows months of essentials covered, insurance gaps with and without employer cover, and education goals. Targets are editable under Assumptions; they are guides, not advice.
 - **In an emergency** shows only records shared with the household, so private accounts must be shared to appear. Never store passwords or PINs in it.

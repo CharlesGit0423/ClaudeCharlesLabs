@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { currentAlerts, dismissed } from './alerts.ts';
 import authRoutes, { requireAdmin, requireUnlocked } from './auth.ts';
+import { billDetail, cardBills, moveToBill, saveBill } from './bills.ts';
 import { config } from './config.ts';
 import { ask } from './copilot.ts';
 import { dashboard, fundReadiness, saveSnapshot } from './dashboard.ts';
@@ -26,12 +27,13 @@ import { arbitrage, instalment, loanAdvice, netWorth, propertyReport, settings }
 
 const Id = z.uuid(), Name = z.string().trim().min(1).max(120), Pos = Money.min(0), Pct = z.number().min(0).max(100);
 const Params = z.object({ id: Id });
+const BillMonth = DateStr.refine((d) => d.endsWith('-01'), 'Use the first day of the month'), BillParams = z.object({ id: Id, month: BillMonth });
 const months = z.number().int().min(1).max(60);
 const Text = (n: number) => z.string().trim().max(n).nullable();
 
 /** Tables edited through the generic CRUD routes. Keys are column names, so schemas double as the column allow-list. */
 const CRUD: Record<string, { schema: z.ZodObject; order: string }> = {
-  accounts: { order: 'created_at', schema: z.object({ name: Name, kind: z.enum(['bank', 'cash', 'credit_card', 'deposit', 'ewallet']), currency: Currency, last4: z.string().regex(/^\d{4}$/, 'Enter the last 4 digits only').nullable(), opening_balance: Money, visibility: Vis, archived: z.boolean() }).partial() },
+  accounts: { order: 'created_at', schema: z.object({ name: Name, kind: z.enum(['bank', 'cash', 'credit_card', 'deposit', 'ewallet']), currency: Currency, last4: z.string().regex(/^\d{4}$/, 'Enter the last 4 digits only').nullable(), opening_balance: Money, statement_day: z.number().int().min(1).max(31).nullable(), due_day: z.number().int().min(1).max(31).nullable(), visibility: Vis, archived: z.boolean() }).partial() },
   assets: { order: 'kind, name', schema: z.object({ name: Name, kind: z.enum(['stock', 'cpf_oa', 'cpf_sa', 'cpf_ma', 'fund', 'other']), symbol: z.string().trim().toUpperCase().regex(/^[A-Z0-9.\-]{1,15}$/).nullable(), quantity: z.number().min(0), unit_cost: z.number().min(0).nullable(), unit_price: z.number().min(0), price_date: DateStr, is_liquid: z.boolean(), currency: Currency, visibility: Vis }).partial() },
   properties: { order: 'created_at', schema: z.object({ name: Name, country: z.enum(['SG', 'MY']), currency: Currency, usage: z.enum(['own_stay', 'rental']), purchase_price: Pos.nullable(), purchase_date: DateStr.nullable(), market_value: Pos, valued_on: DateStr, completion_date: DateStr.nullable(), unpaid_balance: Pos, expected_growth_pct: z.number().min(-50).max(50).nullable(), imputed_monthly_rent: Pos, selling_cost_pct: z.number().min(0).max(50), exit_tax_amount: Pos, visibility: Vis }).partial() },
   loans: { order: 'created_at', schema: z.object({ name: Name, kind: z.enum(['mortgage', 'car', 'personal', 'other']), property_id: Id.nullable(), currency: Currency, outstanding: Pos, outstanding_as_of: DateStr, annual_rate_pct: Pct, monthly_payment: Pos, remaining_months: z.number().int().min(0).max(600), benchmark: z.enum(['SORA_3M', 'OPR', 'none']), lock_in_end: DateStr.nullable(), interest_only_until: DateStr.nullable(), loan_limit: Money.positive().nullable(), clawback_amount: Pos, switching_fees: Pos, offer_rate_pct: Pct.nullable(), visibility: Vis }).partial() },
@@ -114,7 +116,7 @@ const csvCell = (v: unknown) => {
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
 export const toCsv = (rows: any[]) => rows.length ? [Object.keys(rows[0]).join(','), ...rows.map((r) => Object.values(r).map(csvCell).join(','))].join('\r\n') : '';
-const EXPORT = ['accounts', 'categories', 'transactions', 'salary_records', 'recurring_rules', 'installment_plans', 'sinking_funds', 'reminder_policies', 'properties', 'property_valuation_history', 'loans', 'assets', 'insurance_policies', 'emergency_vault_items', 'education_goals', 'loan_comparisons', 'merchant_mappings', 'statement_imports', 'monthly_health_snapshots', 'fx_rate_cache'];
+const EXPORT = ['accounts', 'card_bills', 'categories', 'transactions', 'salary_records', 'recurring_rules', 'installment_plans', 'sinking_funds', 'reminder_policies', 'properties', 'property_valuation_history', 'loans', 'assets', 'insurance_policies', 'emergency_vault_items', 'education_goals', 'loan_comparisons', 'merchant_mappings', 'statement_imports', 'monthly_health_snapshots', 'fx_rate_cache'];
 
 async function api(app: FastifyInstance) {
   await app.register(authRoutes);
@@ -203,7 +205,8 @@ async function api(app: FastifyInstance) {
         const type = b.type ?? old.type, pick = (k: keyof typeof b, col: string) => b[k] === undefined ? old[col] : b[k];
         const cat = type === 'transfer' ? null : pick('categoryId', 'category_id');
         if (type !== 'transfer' && !cat) throw new AppError(422, 'Choose a category.');
-        const { rows: [t] } = await c.query(`update transactions set type=$2, txn_date=$3, description=$4, original_amount=$5, original_currency=$6, fx_rate_to_sgd=$7, fx_source=$8, account_id=$9, transfer_account_id=$10, category_id=$11, property_id=$12, sinking_fund_id=$13, country=$14, visibility=$15, is_irregular=$16, status=$17, merchant_key=$18, payment_method=$19 where id=$1 returning *`,
+        const { rows: [t] } = await c.query(`update transactions set type=$2, txn_date=$3, description=$4, original_amount=$5, original_currency=$6, fx_rate_to_sgd=$7, fx_source=$8, account_id=$9, transfer_account_id=$10, category_id=$11, property_id=$12, sinking_fund_id=$13, country=$14, visibility=$15, is_irregular=$16, status=$17, merchant_key=$18, payment_method=$19,
+          bill_month = case when account_id is distinct from $9 or txn_date <> $3 then null else bill_month end, bill_confirmed = bill_confirmed and account_id is not distinct from $9 and txn_date = $3 where id=$1 returning *`,
           [id, type, m.date, pick('description', 'description'), m.amount, m.currency, fx.rate, fx.source, pick('accountId', 'account_id'), type === 'transfer' ? pick('transferAccountId', 'transfer_account_id') : null, cat, pick('propertyId', 'property_id'), pick('sinkingFundId', 'sinking_fund_id'), pick('country', 'country'), pick('visibility', 'visibility'), pick('irregular', 'is_irregular'), b.status ?? old.status, b.description ? merchantKey(b.description) : old.merchant_key, pick('paymentMethod', 'payment_method')]);
         if (!t) throw new AppError(403, 'You can view this but not change it.');
         if (b.categoryId && b.categoryId !== old.category_id) await learnMerchant(c, req.ctx, t.merchant_key, b.categoryId);
@@ -241,14 +244,15 @@ async function api(app: FastifyInstance) {
 
     // ── Statements ──
     r.post('/imports', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req) => {
-      let file: Buffer | undefined, name = '', accountId = '', password: string | undefined;
+      let file: Buffer | undefined, name = '', accountId = '', password: string | undefined, bill: string | undefined;
       for await (const p of req.parts()) {
         if (p.type === 'file') { file = await p.toBuffer(); name = p.filename; }
         else if (p.fieldname === 'accountId') accountId = String(p.value);
+        else if (p.fieldname === 'billMonth') bill = String(p.value) || undefined;
         else if (p.fieldname === 'password') password = String(p.value) || undefined; // used once to open the PDF, never stored or logged
       }
       if (!file) throw new AppError(422, 'Choose a statement file.');
-      return { id: await stageStatement(req.ctx, Id.parse(accountId), file, name, password) };
+      return { id: await stageStatement(req.ctx, Id.parse(accountId), file, name, password, bill ? BillMonth.parse(bill) : undefined) };
     });
     r.get('/imports', async (req) => asReader(req.ctx, async (c) => (await c.query(`select i.*, a.name || coalesce(' ••' || a.last4, '') as account, (select count(*)::int from staging_transactions s where s.import_id = i.id) as lines from statement_imports i join accounts a on a.id = i.account_id order by i.created_at desc limit 50`)).rows));
     r.get('/imports/:id', async (req) => asReader(req.ctx, async (c) => {
@@ -274,6 +278,24 @@ async function api(app: FastifyInstance) {
     });
     r.post('/imports/:id/commit', async (req) => commitImport(req.ctx, Params.parse(req.params).id));
     r.post('/imports/:id/rollback', async (req) => rollbackImport(req.ctx, Params.parse(req.params).id));
+
+    // ── Card bills ──
+    r.get('/card-bills', async (req) => asReader(req.ctx, async (c) => (await cardBills(c, req.ctx)).map(({ card, open, bills }) => ({ card, open, bills: bills.map(({ items, payments, ...b }) => ({ ...b, count: items.length, drafts: items.filter((i) => i.draft).length })) }))));
+    r.get('/card-bills/:id/:month', async (req) => { const p = BillParams.parse(req.params); return asReader(req.ctx, (c) => billDetail(c, req.ctx, p.id, p.month)); });
+    r.patch('/card-bills/:id/:month', async (req) => {
+      const p = BillParams.parse(req.params), b = z.object({ cut_off: DateStr.nullable(), due_date: DateStr.nullable(), bank_amount: Money.nullable() }).partial().parse(req.body);
+      return asUser(req.ctx, async (c) => { await saveBill(c, req.ctx, p.id, p.month, b); return billDetail(c, req.ctx, p.id, p.month); });
+    });
+    /** Put purchases on another bill, for example when the bank settled them after the cut-off. */
+    r.post('/card-bills/:id/:month/move', async (req) => { const p = BillParams.parse(req.params), { ids } = z.object({ ids: z.array(Id).min(1).max(500) }).parse(req.body); return asUser(req.ctx, (c) => moveToBill(c, req.ctx, p.id, ids, p.month)); });
+    r.post('/card-bills/:id/:month/pay', async (req) => {
+      const p = BillParams.parse(req.params), b = z.object({ amount: Money.positive(), date: DateStr, fromAccountId: Id }).parse(req.body);
+      if (b.date > req.ctx.today) throw new AppError(422, 'Record the payment once it has been made.');
+      if (b.fromAccountId === p.id) throw new AppError(422, 'Choose the account you paid from.');
+      const bill = await asUser(req.ctx, (c) => billDetail(c, req.ctx, p.id, p.month));
+      const t = TxnInput.parse({ type: 'transfer', date: b.date, description: `${bill.card.name} bill payment`, amount: b.amount, currency: bill.card.currency, accountId: b.fromAccountId, transferAccountId: p.id }), fx = await resolveFx(t);
+      return asUser(req.ctx, async (c) => { const row = await createTransaction(c, req.ctx, t, fx); return (await c.query('update transactions set bill_month = $2 where id = $1 returning *', [row.id, p.month])).rows[0]; });
+    });
 
     // ── Reminders ──
     r.post('/reminder-policies/:id/paid', async (req) => asUser(req.ctx, async (c) => {

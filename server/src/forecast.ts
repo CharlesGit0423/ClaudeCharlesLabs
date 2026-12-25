@@ -1,3 +1,4 @@
+import { cardBills } from './bills.ts';
 import type { Ctx, Db } from './db.ts';
 import { sliceAmount } from './ledger.ts';
 import { monthlyContribution } from './recurring.ts';
@@ -49,9 +50,16 @@ export async function loadBaseline(c: Db, x: Ctx) {
   const sgd = (v: number, cur: string) => { const r = fx[cur]; if (r == null) { if (v) missing.add(cur); return 0; } return v * r; };
   const add = (date: string, name: string, amount: number, cur: string, kind: Event['kind'], periodic = false, optional = false) => { if (date < until) events.push({ date: date < today ? today : date, name, amount: round2(sgd(amount, cur)), kind, periodic, optional }); };
 
-  let cash = 0, owed = 0;
-  for (const a of await q('select * from v_account_balances where not archived')) a.kind === 'credit_card' ? owed -= sgd(a.balance, a.currency) : cash += sgd(a.balance, a.currency);
-  if (owed > 0) add(addMonths(m0, 1), 'Card balances owed now', -owed, 'SGD', 'card');
+  let cash = 0, owed = 0, later = 0;
+  const bills = await cardBills(c, x);
+  for (const a of await q('select * from v_account_balances where not archived')) {
+    if (a.kind !== 'credit_card') { cash += sgd(a.balance, a.currency); continue; }
+    owed -= sgd(a.balance, a.currency); let left = -a.balance;
+    // With cut-off dates set, what is owed falls on each bill's due date. The rest is paid next month.
+    for (const b of bills.find((k) => k.card.id === a.id)?.bills ?? []) { const part = round2(Math.min(b.remaining, left)); if (part > 0) { add(b.due, `${a.name} bill`, -part, a.currency, 'card'); left -= part; } }
+    later += sgd(left, a.currency);
+  }
+  if (later > 0) add(addMonths(m0, 1), 'Card balances owed now', -later, 'SGD', 'card');
 
   const rules = await q(`select r.*, coalesce(k.builtin_key, k.name) as cat, k.group_name from recurring_rules r left join categories k on k.id = r.category_id where r.active and r.type <> 'transfer'`);
   const funds = await q('select * from sinking_funds order by due_date');

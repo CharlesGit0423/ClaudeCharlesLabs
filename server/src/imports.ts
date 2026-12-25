@@ -29,17 +29,18 @@ async function aiCategories(descs: string[], names: string[]) {
   return out;
 }
 
-export async function stageStatement(x: Ctx, accountId: string, file: Buffer, name: string, password?: string) {
+export async function stageStatement(x: Ctx, accountId: string, file: Buffer, name: string, password?: string, billMonth?: string) {
   const acct = await asUser(x, async (c) => (await c.query('select * from accounts where id = $1', [accountId])).rows[0]);
   if (!acct) throw new AppError(404, 'Account not found.');
   const isCard = acct.kind === 'credit_card';
+  if (billMonth && !(isCard && acct.statement_day && acct.due_day)) throw new AppError(422, 'Set the card’s cut-off and due days first.');
   const { lines, parser, kind } = await parseStatement(file, name, { password, isCard, today: x.today });
   if (!lines.length) throw new AppError(422, 'No transactions were found in this file.');
   if (lines.length > 2000) throw new AppError(422, 'This file has more than 2,000 lines. Split it into smaller periods.');
 
   const importId = await asUser(x, async (c) => {
-    const { rows: [imp] } = await c.query(`insert into statement_imports (household_id, owner_id, account_id, file_name, file_kind, file_sha256, parser) values ($1,$2,$3,$4,$5,$6,$7) returning id`,
-      [x.householdId, x.userId, accountId, name.slice(0, 200), kind, sha256(file), parser]);
+    const { rows: [imp] } = await c.query(`insert into statement_imports (household_id, owner_id, account_id, file_name, file_kind, file_sha256, parser, bill_month) values ($1,$2,$3,$4,$5,$6,$7,$8) returning id`,
+      [x.householdId, x.userId, accountId, name.slice(0, 200), kind, sha256(file), parser, billMonth ?? null]);
     await stageLines(c, x, imp.id, acct, lines);
     return imp.id as string;
   });
@@ -158,6 +159,13 @@ async function stageLines(c: Db, x: Ctx, importId: string, acct: any, lines: Lin
   }
 }
 
+/** Purchases a statement lists: added or matched by it ($1), or already in from an earlier file. */
+const ON_BILL = `t.account_id = $2 and t.type <> 'transfer' and not t.is_installment_parent and (
+  t.id in (select committed_transaction_id from staging_transactions where import_id = $1)
+  or t.installment_no = 1 and t.installment_plan_id in (select p.installment_plan_id from staging_transactions s join transactions p on p.id = s.committed_transaction_id and p.is_installment_parent where s.import_id = $1)
+  or t.import_fingerprint in (select fingerprint from staging_transactions where import_id = $1 and action = 'skip')
+  or t.id in (select o.committed_transaction_id from staging_transactions s join staging_transactions o on o.fingerprint = s.fingerprint join statement_imports i on i.id = o.import_id and i.status = 'committed' and i.account_id = $2 where s.import_id = $1 and s.action = 'skip'))`;
+
 export async function commitImport(x: Ctx, importId: string) {
   const pre = await asUser(x, async (c) => (await c.query(`select s.txn_date, a.currency from staging_transactions s join statement_imports i on i.id = s.import_id join accounts a on a.id = i.account_id where i.id = $1`, [importId])).rows);
   if (!pre.length) throw new AppError(404, 'Import not found.');
@@ -178,7 +186,7 @@ export async function commitImport(x: Ctx, importId: string) {
         const { rows: [t] } = await c.query('select * from transactions where id = $1 for update', [r.match_transaction_id]);
         if (!t) throw new AppError(409, `Line ${r.line_no}: the matching entry no longer exists. Upload the statement again.`);
         if (t.reconciled_at && t.type !== 'transfer') throw new AppError(409, `Line ${r.line_no}: the matching entry was already matched to another statement line. Upload the statement again.`);
-        const prior = { status: t.status, original_amount: t.original_amount, fx_rate_to_sgd: t.fx_rate_to_sgd, fx_source: t.fx_source, account_id: t.account_id, category_id: t.category_id, payment_method: t.payment_method, reconciled_at: t.reconciled_at, import_fingerprint: t.import_fingerprint };
+        const prior = { status: t.status, original_amount: t.original_amount, fx_rate_to_sgd: t.fx_rate_to_sgd, fx_source: t.fx_source, account_id: t.account_id, category_id: t.category_id, payment_method: t.payment_method, bill_month: t.bill_month, bill_confirmed: t.bill_confirmed, reconciled_at: t.reconciled_at, import_fingerprint: t.import_fingerprint };
         let amount = t.original_amount, rate = t.fx_rate_to_sgd, src = t.fx_source;
         const signed = t.type === 'income' || t.transfer_account_id === imp.account_id ? -r.amount : r.amount;
         if (t.original_currency === imp.currency) { if (!t.installment_plan_id) amount = signed; }
@@ -213,6 +221,8 @@ export async function commitImport(x: Ctx, importId: string) {
       }
       await c.query('update staging_transactions set committed_transaction_id = $2 where id = $1', [r.id, txnId]);
     }
+    // Everything on the bank's bill belongs to that bill, whatever its date.
+    if (imp.bill_month) await c.query(`update transactions t set bill_month = $3, bill_confirmed = true where ${ON_BILL}`, [importId, imp.account_id, imp.bill_month]);
     await c.query(`update statement_imports set status = 'committed', committed_at = now() where id = $1`, [importId]);
     return count;
   });
@@ -225,11 +235,13 @@ export async function rollbackImport(x: Ctx, importId: string) {
     if (imp.status === 'rolled_back') throw new AppError(409, 'This statement was already rolled back.');
     if (imp.status === 'committed') {
       await c.query(`select set_config('app.fx_restore', 'on', true)`);
+      if (imp.bill_month) await c.query(`update transactions t set bill_month = null, bill_confirmed = false where t.bill_month = $3 and t.bill_confirmed and ${ON_BILL}`, [importId, imp.account_id, imp.bill_month]);
       const merged = (await c.query(`select s.*, t.recurring_rule_id as t_rule, t.occurrence_date as t_occ from staging_transactions s join transactions t on t.id = s.committed_transaction_id where s.import_id = $1 and s.prior_state is not null order by line_no desc`, [importId])).rows;
       for (const s of merged) {
         const p = s.prior_state;
         await c.query(`update transactions set status = $2, original_amount = $3, fx_rate_to_sgd = $4, fx_source = $5, account_id = $6, category_id = $7, reconciled_at = $8, import_fingerprint = $9, payment_method = case when $10 then $11 else payment_method end where id = $1`,
           [s.committed_transaction_id, p.status, p.original_amount, p.fx_rate_to_sgd, p.fx_source, p.account_id, p.category_id, p.reconciled_at, p.import_fingerprint, 'payment_method' in p, p.payment_method ?? null]);
+        if (imp.bill_month && 'bill_month' in p) await c.query('update transactions set bill_month = $2, bill_confirmed = $3 where id = $1', [s.committed_transaction_id, p.bill_month, p.bill_confirmed]);
         if (s.t_rule && p.status === 'pending_review') await reopen(c, s.t_rule, s.t_occ);
       }
       const made = (await c.query('select id, recurring_rule_id, occurrence_date, installment_plan_id, is_installment_parent from transactions where statement_import_id = $1', [importId])).rows;
