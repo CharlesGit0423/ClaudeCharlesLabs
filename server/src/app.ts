@@ -7,33 +7,74 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
+import { currentAlerts, dismissed } from './alerts.ts';
 import authRoutes, { requireAdmin, requireUnlocked } from './auth.ts';
 import { config } from './config.ts';
 import { ask } from './copilot.ts';
 import { dashboard, fundReadiness, saveSnapshot } from './dashboard.ts';
+import { compareRefinance, evaluatePersonalLoan, prepay, type CurrentLoan } from './decisions.ts';
 import { asReader, asSystem, asUser, type Ctx, type Db } from './db.ts';
+import { forecast, loadBaseline, outlook, project, scenarioEvents } from './forecast.ts';
 import { commitImport, rollbackImport, stageStatement } from './imports.ts';
 import { advancePolicy, autoResolveReminders, cancelPlan, classifierData, classify, convertToPlan, createTransaction, Currency, DateStr, learnMerchant, Money, parseQuickAdd, PayMethod, resolveFx, TxnInput, Vis } from './ledger.ts';
 import { fxToSgd } from './market.ts';
 import { runRecurring } from './recurring.ts';
+import { commitments, educationPlan, emergency, runway } from './protection.ts';
 import { linkAction, markPaid, snooze, validPushEndpoint } from './reminders.ts';
-import { addMonths, AppError, merchantKey, monthStart, nextOccurrence, round2 } from './util.ts';
-import { arbitrage, loanAdvice, netWorth, propertyReport, settings } from './wealth.ts';
+import { addMonths, AppError, merchantKey, monthsBetween, monthStart, nextOccurrence, round2 } from './util.ts';
+import { arbitrage, instalment, loanAdvice, netWorth, propertyReport, settings } from './wealth.ts';
 
 const Id = z.uuid(), Name = z.string().trim().min(1).max(120), Pos = Money.min(0), Pct = z.number().min(0).max(100);
 const Params = z.object({ id: Id });
 const months = z.number().int().min(1).max(60);
+const Text = (n: number) => z.string().trim().max(n).nullable();
 
 /** Tables edited through the generic CRUD routes. Keys are column names, so schemas double as the column allow-list. */
 const CRUD: Record<string, { schema: z.ZodObject; order: string }> = {
   accounts: { order: 'created_at', schema: z.object({ name: Name, kind: z.enum(['bank', 'cash', 'credit_card', 'deposit', 'ewallet']), currency: Currency, last4: z.string().regex(/^\d{4}$/, 'Enter the last 4 digits only').nullable(), opening_balance: Money, visibility: Vis, archived: z.boolean() }).partial() },
-  assets: { order: 'kind, name', schema: z.object({ name: Name, kind: z.enum(['stock', 'cpf_oa', 'cpf_sa', 'cpf_ma', 'fund', 'other']), symbol: z.string().trim().toUpperCase().regex(/^[A-Z0-9.\-]{1,15}$/).nullable(), quantity: z.number().min(0), unit_cost: z.number().min(0).nullable(), unit_price: z.number().min(0), price_date: DateStr, currency: Currency, visibility: Vis }).partial() },
+  assets: { order: 'kind, name', schema: z.object({ name: Name, kind: z.enum(['stock', 'cpf_oa', 'cpf_sa', 'cpf_ma', 'fund', 'other']), symbol: z.string().trim().toUpperCase().regex(/^[A-Z0-9.\-]{1,15}$/).nullable(), quantity: z.number().min(0), unit_cost: z.number().min(0).nullable(), unit_price: z.number().min(0), price_date: DateStr, is_liquid: z.boolean(), currency: Currency, visibility: Vis }).partial() },
   properties: { order: 'created_at', schema: z.object({ name: Name, country: z.enum(['SG', 'MY']), currency: Currency, usage: z.enum(['own_stay', 'rental']), purchase_price: Pos.nullable(), purchase_date: DateStr.nullable(), market_value: Pos, valued_on: DateStr, completion_date: DateStr.nullable(), unpaid_balance: Pos, expected_growth_pct: z.number().min(-50).max(50).nullable(), imputed_monthly_rent: Pos, selling_cost_pct: z.number().min(0).max(50), exit_tax_amount: Pos, visibility: Vis }).partial() },
   loans: { order: 'created_at', schema: z.object({ name: Name, kind: z.enum(['mortgage', 'car', 'personal', 'other']), property_id: Id.nullable(), currency: Currency, outstanding: Pos, outstanding_as_of: DateStr, annual_rate_pct: Pct, monthly_payment: Pos, remaining_months: z.number().int().min(0).max(600), benchmark: z.enum(['SORA_3M', 'OPR', 'none']), lock_in_end: DateStr.nullable(), interest_only_until: DateStr.nullable(), loan_limit: Money.positive().nullable(), clawback_amount: Pos, switching_fees: Pos, offer_rate_pct: Pct.nullable(), visibility: Vis }).partial() },
   sinking_funds: { order: 'due_date', schema: z.object({ name: Name, category_id: Id.nullable(), currency: Currency, target_amount: Money.positive(), saved_amount: Pos, due_date: DateStr, cadence_months: months, auto_contribute: z.boolean(), visibility: Vis }).partial() },
   recurring_rules: { order: 'next_due_date', schema: z.object({ name: Name, type: z.enum(['expense', 'income', 'transfer']), posting_mode: z.enum(['auto', 'review']), account_id: Id.nullable(), transfer_account_id: Id.nullable(), category_id: Id.nullable(), property_id: Id.nullable(), sinking_fund_id: Id.nullable(), amount: Money.positive(), currency: Currency, interval_months: months, anchor_date: DateStr, end_date: DateStr.nullable(), active: z.boolean(), payment_method: PayMethod.nullable(), visibility: Vis, merchant_text: z.string().max(100) }).partial() },
   reminder_policies: { order: 'next_due_date', schema: z.object({ title: Name, recurring_rule_id: Id.nullable(), account_id: Id.nullable(), payment_method: PayMethod.nullable(), category_id: Id.nullable(), expected_amount: Money.positive().nullable(), currency: Currency, next_due_date: DateStr, interval_months: months.nullable(), lead_days: z.array(z.number().int().min(0).max(120)).min(1).max(8), channels: z.array(z.enum(['email', 'web_push'])).min(1), overdue_escalation: z.boolean(), active: z.boolean(), visibility: Vis }).partial() },
+  insurance_policies: { order: 'policy_type, name', schema: z.object({ name: Name, policy_type: z.enum(['life', 'critical_illness', 'hospital', 'mortgage', 'other']), insured: z.enum(['main_earner', 'spouse', 'child', 'other']), insurer: Text(120), policy_number: Text(80), sum_assured: Pos, currency: Currency, is_employer_tied: z.boolean(), renewal_date: DateStr.nullable(), renewal_months: months, renewal_premium: Money.positive().nullable(), nominee_notes: Text(2000), visibility: Vis }).partial() },
+  emergency_vault_items: { order: 'kind, title', schema: z.object({ kind: z.enum(['first_steps', 'bank', 'lender', 'insurance', 'property', 'will', 'contact', 'other']), title: Name, reference: Text(200), contact: Text(300), instructions: Text(4000), visibility: Vis }).partial() },
+  education_goals: { order: 'needed_by', schema: z.object({ child: z.string().trim().min(1).max(80), milestone: Name, currency: Currency, cost_today: Money.positive(), saved_amount: Pos, needed_by: DateStr, cost_growth_pct: z.number().min(0).max(20), return_pct: z.number().min(0).max(20), visibility: Vis }).partial() },
 };
+/** What you type into the loan checks. Saved comparisons keep only this, and are worked out again when opened. */
+const PersonalInput = z.object({ amount: Money.positive(), months: z.number().int().min(1).max(120), ratePct: Pct, rateType: z.enum(['flat', 'reducing']), fees: Pos.default(0), purpose: z.enum(['cover', 'spend', 'invest']).default('spend'), yieldPct: z.number().min(-100).max(100).default(0), taxPct: Pct.default(0), settleMonth: z.number().int().min(1).max(119).nullable().default(null), settleFeePct: Pct.default(0) })
+  .refine((v) => v.fees < v.amount, 'Fees must be less than the loan amount').refine((v) => v.settleMonth === null || v.settleMonth < v.months, 'Settle before the last month, or leave it blank');
+const LoanRef = z.object({ loanId: Id.nullish(), balance: Money.positive().nullish(), months: z.number().int().min(1).max(600).nullish(), ratePct: Pct.nullish() });
+const OfferInput = z.object({ name: Name, ratePct: Pct.nullish(), benchmark: z.enum(['SORA_3M', 'OPR']).nullish(), spreadPct: z.number().min(-10).max(20).default(0), lockInMonths: z.number().int().min(0).max(120).default(0), thereafterRatePct: Pct.nullable().default(null), tenureMonths: z.number().int().min(1).max(600).nullable().default(null), clawback: Pos.nullish(), legal: Pos.default(0), valuation: Pos.default(0), cashRebate: Pos.default(0) });
+const RefinanceInput = LoanRef.extend({ holdMonths: z.number().int().min(1).max(600).default(36), offers: z.array(OfferInput).min(1).max(5) });
+async function currentLoan(c: Db, x: Ctx, b: z.infer<typeof LoanRef>): Promise<{ cur: CurrentLoan; clawback: number; currency: string; notes: string[] }> {
+  if (!b.loanId) {
+    if (!b.balance || !b.months || b.ratePct == null) throw new AppError(422, 'Choose a loan, or enter its balance, months left and rate.');
+    return { cur: { balance: b.balance, months: b.months, ratePct: b.ratePct, interestOnlyMonths: 0 }, clawback: 0, currency: 'SGD', notes: [] };
+  }
+  const { rows: [l] } = await c.query('select * from loans where id = $1', [b.loanId]); if (!l) throw new AppError(404, 'Loan not found.');
+  const a = loanAdvice(l, x.today, {}), cur = { balance: b.balance ?? a.balance, months: b.months ?? a.monthsLeft, ratePct: b.ratePct ?? l.annual_rate_pct, interestOnlyMonths: a.interestOnlyMonthsLeft }, notes: string[] = [];
+  if (cur.balance <= 0 || cur.months <= 0) throw new AppError(422, 'This loan is already paid off. Update it under Wealth.');
+  if (a.locked) notes.push(`You are locked in for ${a.daysToLockEnd} more days. ${l.clawback_amount > 0 ? `Waiting until ${l.lock_in_end} avoids the ${l.currency} ${l.clawback_amount.toLocaleString('en-SG')} clawback, so compare again with a penalty of 0.` : 'Leaving or paying extra now may cost a penalty.'}`);
+  const due = instalment(cur.balance, cur.ratePct, cur.months - cur.interestOnlyMonths);
+  if (!a.interestOnly && l.monthly_payment > 0 && Math.abs(due - l.monthly_payment) > l.monthly_payment * 0.03) notes.push(`This balance, rate and term work out to ${l.currency} ${due.toFixed(2)} a month, but the loan says ${l.monthly_payment.toFixed(2)}. Check the loan’s figures under Wealth.`);
+  return { cur, clawback: a.locked ? l.clawback_amount : 0, currency: l.currency, notes };
+}
+async function refinance(c: Db, x: Ctx, b: z.infer<typeof RefinanceInput>) {
+  const { cur, clawback, currency, notes } = await currentLoan(c, x, b), s = await settings(c), peg = { SORA_3M: s.sora3mPct, OPR: s.oprPct };
+  const offers = b.offers.map((o) => {
+    const ref = o.benchmark ? peg[o.benchmark] : undefined;
+    if (o.benchmark && ref === undefined) throw new AppError(422, `Set the ${o.benchmark === 'OPR' ? 'OPR' : '3M SORA'} rate under Wealth > Benchmarks first.`);
+    if (!o.benchmark && o.ratePct == null) throw new AppError(422, `Enter a rate for ${o.name}.`);
+    return { name: o.name, ratePct: o.benchmark ? round2(ref! + o.spreadPct) : o.ratePct!, lockInMonths: o.lockInMonths, thereafterRatePct: o.thereafterRatePct, tenureMonths: o.tenureMonths, clawback: o.clawback ?? clawback, legal: o.legal, valuation: o.valuation, cashRebate: o.cashRebate };
+  });
+  return { currency, notes, ...compareRefinance(cur, offers, b.holdMonths) };
+}
+async function personalLoan(c: Db, x: Ctx, b: z.infer<typeof PersonalInput>) {
+  const l = await loadBaseline(c, x), k = commitments(l);
+  return { ...evaluatePersonalLoan(b, { base: l.base, fixedMonthly: k.fixedMonthly, incomeMonthly: k.incomeMonthly, everyday: l.base.everyday, maxFixedPct: l.set.maxFixedPct }), notes: l.notes };
+}
 
 async function beforeSave(c: Db, x: Ctx, table: string, b: any, old?: any) {
   if (table === 'recurring_rules') {
@@ -53,6 +94,13 @@ async function afterSave(c: Db, x: Ctx, table: string, r: any, b: any, old?: any
     // An account and its history share one privacy setting, so balances agree for everyone who can see it.
     await c.query('update transactions set visibility = $2 where account_id = $1 and owner_id = $3', [r.id, b.visibility, x.userId]);
   }
+  if (table === 'insurance_policies') {
+    if (!r.renewal_date) await c.query('delete from reminder_policies where insurance_policy_id = $1', [r.id]);
+    else await c.query(`insert into reminder_policies (household_id, owner_id, visibility, title, insurance_policy_id, next_due_date, anchor_date, interval_months, lead_days, expected_amount, currency) values ($1,$2,$3,$4,$5,$6,$6,$7,'{30,14,0}',$8,$9)
+      on conflict (insurance_policy_id) do update set title = excluded.title, visibility = excluded.visibility, interval_months = excluded.interval_months, expected_amount = excluded.expected_amount, currency = excluded.currency, active = true,
+        anchor_date = case when reminder_policies.next_due_date = excluded.next_due_date then reminder_policies.anchor_date else excluded.anchor_date end, next_due_date = excluded.next_due_date`,
+      [x.householdId, r.owner_id === x.userId ? r.owner_id : x.userId, r.visibility, `${r.name}: renewal`, r.id, r.renewal_date, r.renewal_months, r.renewal_premium, r.currency]);
+  }
   if (table === 'loans') {
     if (r.lock_in_end && r.lock_in_end >= x.today) await c.query(`insert into reminder_policies (household_id, owner_id, visibility, title, loan_id, next_due_date, anchor_date, lead_days, overdue_escalation) values ($1,$2,$3,$4,$5,$6,$6,'{90,30,7}',false)
       on conflict (loan_id) do update set next_due_date = excluded.next_due_date, anchor_date = excluded.anchor_date, title = excluded.title, active = true`, [x.householdId, r.owner_id === x.userId ? r.owner_id : x.userId, r.visibility, `${r.name}: lock-in ends`, r.id, r.lock_in_end]);
@@ -66,7 +114,7 @@ const csvCell = (v: unknown) => {
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
 export const toCsv = (rows: any[]) => rows.length ? [Object.keys(rows[0]).join(','), ...rows.map((r) => Object.values(r).map(csvCell).join(','))].join('\r\n') : '';
-const EXPORT = ['accounts', 'categories', 'transactions', 'salary_records', 'recurring_rules', 'installment_plans', 'sinking_funds', 'reminder_policies', 'properties', 'property_valuation_history', 'loans', 'assets', 'merchant_mappings', 'statement_imports', 'monthly_health_snapshots', 'fx_rate_cache'];
+const EXPORT = ['accounts', 'categories', 'transactions', 'salary_records', 'recurring_rules', 'installment_plans', 'sinking_funds', 'reminder_policies', 'properties', 'property_valuation_history', 'loans', 'assets', 'insurance_policies', 'emergency_vault_items', 'education_goals', 'loan_comparisons', 'merchant_mappings', 'statement_imports', 'monthly_health_snapshots', 'fx_rate_cache'];
 
 async function api(app: FastifyInstance) {
   await app.register(authRoutes);
@@ -251,8 +299,54 @@ async function api(app: FastifyInstance) {
     }));
     r.post('/arbitrage', async (req) => arbitrage(z.object({ amount: Money.positive(), months: z.number().int().min(1).max(480), ratePct: Pct, rateType: z.enum(['flat', 'reducing']), fees: Pos.default(0), yieldPct: z.number().min(-100).max(100), taxPct: Pct.default(0) }).parse(req.body)));
     r.patch('/settings', { preHandler: requireAdmin }, async (req) => {
-      const b = z.object({ opportunityCostPct: Pct, myrDriftPct: z.number().min(-20).max(20), sora3mPct: Pct, oprPct: Pct }).partial().parse(req.body);
+      const b = z.object({ opportunityCostPct: Pct, myrDriftPct: z.number().min(-20).max(20), sora3mPct: Pct, oprPct: Pct, cashFloor: Pos, maxFixedPct: z.number().min(10).max(100), soleBreadwinner: z.boolean(), essentialMonthly: Money.positive().nullable(), annualIncome: Money.positive().nullable(), lifeMultiple: z.number().min(0).max(30), ciMultiple: z.number().min(0).max(30) }).partial().parse(req.body);
       return asUser(req.ctx, async (c) => (await c.query('update households set settings = settings || $1::jsonb where id = app_household() returning settings', [b])).rows[0].settings);
+    });
+
+    // ── Forecast, loan decisions, protection ──
+    r.get('/v1/forecast/12m', async (req) => asReader(req.ctx, (c) => forecast(c, req.ctx)));
+    /** "Can I afford this?" Works on a copy of the projection and saves nothing. */
+    r.post('/v1/forecast/simulate', async (req) => {
+      const b = z.object({ kind: z.enum(['purchase', 'ipp', 'loan']), amount: Money.positive(), currency: Currency.default('SGD'), date: DateStr.optional(), months: z.number().int().min(1).max(120).default(1), ratePct: Pct.default(0), rateType: z.enum(['flat', 'reducing']).default('flat'), fees: Pos.default(0), keepsCash: z.boolean().default(false) }).parse(req.body);
+      const date = b.date && b.date > req.ctx.today ? b.date : req.ctx.today;
+      await fxToSgd(b.currency, req.ctx.today).catch(() => {}); // the check below explains if there is still no rate
+      return asReader(req.ctx, async (c) => {
+        const l = await loadBaseline(c, req.ctx), rate = l.sgd(1, b.currency); if (!rate) throw new AppError(503, `There is no ${b.currency} exchange rate yet. Try again later.`);
+        const s = { ...b, date, amount: b.amount * rate, fees: b.fees * rate }, payment = b.kind === 'loan' ? (b.rateType === 'flat' ? s.amount * (1 + b.ratePct / 100 * b.months / 12) / b.months : instalment(s.amount, b.ratePct, b.months)) : b.kind === 'ipp' ? s.amount / b.months : 0;
+        const before = project(l.base), after = project({ ...l.base, events: [...l.base.events, ...scenarioEvents(s, payment)] }), a = outlook(after);
+        return { floor: l.base.floor, monthlyPayment: round2(payment), before: { months: before, ...outlook(before) }, after: { months: after, ...a }, affordable: !a.shortfall, notes: l.notes };
+      });
+    });
+    r.post('/v1/loans/personal/evaluate', async (req) => { const b = PersonalInput.parse(req.body); return asReader(req.ctx, (c) => personalLoan(c, req.ctx, b)); });
+    r.post('/v1/loans/refinance/compare', async (req) => { const b = RefinanceInput.parse(req.body); return asReader(req.ctx, (c) => refinance(c, req.ctx, b)); });
+    r.post('/v1/loans/prepay', async (req) => {
+      const b = LoanRef.extend({ amount: Money.positive(), firstMonth: z.number().int().min(1).max(600).default(1), yearly: z.boolean().default(true) }).parse(req.body);
+      return asReader(req.ctx, async (c) => { const { cur, currency, notes } = await currentLoan(c, req.ctx, b); return { currency, notes, ...prepay(cur, b) }; });
+    });
+    r.get('/v1/loans/comparisons', async (req) => asReader(req.ctx, async (c) => (await c.query('select * from loan_comparisons order by created_at desc limit 100')).rows));
+    r.post('/v1/loans/comparisons', async (req) => {
+      const b = z.discriminatedUnion('kind', [z.object({ kind: z.literal('refinance'), name: Name, input: RefinanceInput }), z.object({ kind: z.literal('personal'), name: Name, input: PersonalInput })]).parse(req.body);
+      return asUser(req.ctx, async (c) => {
+        const headline = b.kind === 'personal' ? await personalLoan(c, req.ctx, b.input).then((p) => `EIR ${p.eirPct ?? '–'}%, ${{ AVOID: 'avoid', BRIDGE_ONLY: 'bridge only', NOT_WORTH_IT: 'not worth it' }[p.verdict]}`) : await refinance(c, req.ctx, b.input).then((p) => p.best ? `${p.best} saves the most` : 'No offer worth switching to');
+        return (await c.query('insert into loan_comparisons (household_id, owner_id, kind, name, input, headline) values ($1,$2,$3,$4,$5,$6) returning *', [req.ctx.householdId, req.ctx.userId, b.kind, b.name, b.input, headline])).rows[0];
+      });
+    });
+    r.delete('/v1/loans/comparisons/:id', async (req) => asUser(req.ctx, async (c) => { const d = await c.query('delete from loan_comparisons where id = $1', [Params.parse(req.params).id]); if (!d.rowCount) throw new AppError(404, 'Not found, or you cannot delete it.'); return { ok: true }; }));
+    r.get('/v1/protection/runway', async (req) => asReader(req.ctx, (c) => runway(c, req.ctx)));
+    r.get('/v1/protection/emergency', async (req) => asUser(req.ctx, (c) => emergency(c, req.ctx)));
+    r.get('/v1/education/plan', async (req) => asReader(req.ctx, async (c) => {
+      const goals = (await c.query('select * from education_goals order by needed_by')).rows.map((g) => ({ ...g, plan: educationPlan(g, monthsBetween(req.ctx.today, g.needed_by)) })), m0 = monthStart(req.ctx.today);
+      const spend = (await c.query(`select l.category, round(sum(l.amount_sgd) / 3, 2) as monthly from v_ledger l where l.type = 'expense' and l.category_group = 'Kid Spending' and l.txn_date >= $1 and l.txn_date < $2 group by 1 order by 2 desc`, [addMonths(m0, -3), m0])).rows;
+      return { goals, spend };
+    }));
+
+    // ── Alerts ──
+    r.get('/alerts', async (req) => asReader(req.ctx, async (c) => { const gone = await dismissed(c); return (await currentAlerts(c, req.ctx)).filter((a) => !gone.has(a.key)); }));
+    r.post('/alerts/dismiss', async (req) => { const { key } = z.object({ key: z.string().min(1).max(200) }).parse(req.body); return asUser(req.ctx, async (c) => { await c.query('insert into alert_log (user_id, key, dismissed_at) values ($1,$2,now()) on conflict (user_id, key) do update set dismissed_at = now()', [req.ctx.userId, key]); return { ok: true }; }); });
+    r.get('/alerts/settings', async (req) => asUser(req.ctx, async (c) => { const { rows: [s] } = await c.query('select notify, myr_per_sgd, (select 1 / fx_on(\'MYR\', current_date)) as rate_now from (select 1) z left join alert_settings on user_id = app_user()'); return { ...s, notify: s.notify ?? true }; }));
+    r.patch('/alerts/settings', async (req) => {
+      const b = z.object({ notify: z.boolean(), myr_per_sgd: z.number().min(0.5).max(20).nullable() }).parse(req.body);
+      return asUser(req.ctx, async (c) => (await c.query('insert into alert_settings (user_id, notify, myr_per_sgd) values ($1,$2,$3) on conflict (user_id) do update set notify = excluded.notify, myr_per_sgd = excluded.myr_per_sgd returning notify, myr_per_sgd', [req.ctx.userId, b.notify, b.myr_per_sgd])).rows[0]);
     });
 
     // ── Copilot, audit, export ──

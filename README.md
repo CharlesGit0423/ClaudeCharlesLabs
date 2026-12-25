@@ -29,6 +29,16 @@ Run the app on one computer that stays on. Family members on the same Wi-Fi open
 
 Over plain HTTP, traffic on your Wi-Fi is not encrypted, so use this only on a trusted home network, not a guest or shared one. Browser notifications, Face ID/fingerprint, installing as an app and offline capture need HTTPS.
 
+## Use it from your phone
+
+The app is a website, so a phone needs only a browser. The computer running it must be on and awake.
+
+- **At home, on the same Wi-Fi:** follow "Share it at home" and open that address on the phone.
+- **Away from home, without hosting:** put the computer and the phone on a private network such as Tailscale. [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) (`tailscale serve 3000`) gives the app an `https://` address; set `APP_URL` to it exactly, set `TRUST_PROXY=true`, and restart. HTTPS also turns on notifications, Face ID and installing as an app.
+- **Without a computer at home:** host it, see "Deploy". Do not keep real data on a free database that expires.
+
+Do not put PostgreSQL's data folder in OneDrive or another synced folder; syncing a live database can corrupt it. Keep encrypted backups there instead.
+
 ## Settings (`.env`)
 
 | Variable | Needed for |
@@ -56,6 +66,13 @@ Over plain HTTP, traffic on your Wi-Fi is not encrypted, so use this only on a t
 - **Who sees what:** members see their own records and shared ones. The household admin can also view, but not change, members' private records, and the admin's totals, Copilot answers and exports include them (`002_admin_read_all.sql`). Uploaded statement drafts, Copilot history and learned merchants stay personal.
 - `server/src/imports.ts`: statement matching, commit and rollback. `ledger.ts`: money rules. `reminders.ts`, `recurring.ts`: idempotent hourly jobs. `wealth.ts`: loan and ROE formulas. `copilot.ts`: turns a question into a fixed plan, then parameterised SQL under a SELECT-only role.
 - `web/src`: React PWA. Offline it only captures new spending; your figures are never stored on the device.
+
+## Forecast, loans and protection
+
+- **Forecast** is month-end cash for this month and the next 12: cash now, plus regular income, minus each bill in the month it is due, minus average everyday spending. It warns below your cash floor. "Can I afford this?" never saves anything.
+- **Loan checks** judge personal loans on EIR with all fees, never the flat rate. Refinancing shows the payment change and the true saving separately.
+- **Protection** shows months of essentials covered, insurance gaps with and without employer cover, and education goals. Targets are editable under Assumptions; they are guides, not advice.
+- **In an emergency** shows only records shared with the household, so private accounts must be shared to appear. Never store passwords or PINs in it.
 
 ## Test
 

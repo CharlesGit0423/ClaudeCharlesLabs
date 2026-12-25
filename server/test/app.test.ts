@@ -1,4 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { runAlerts, type Alert } from '../src/alerts.ts';
 import { asReader, asSystem, asUser } from '../src/db.ts';
 import { outbox } from '../src/mail.ts';
 import { runRecurring } from '../src/recurring.ts';
@@ -10,6 +11,7 @@ let admin: Client, member: Client, cat: (n: string) => string;
 beforeAll(boot);
 beforeEach(async () => { await asSystem((c) => c.query('truncate households, fx_rate_cache cascade')); setMyr(0.3); ({ admin, member, cat } = await family()); });
 const account = (c: Client, b: any) => c('POST', '/accounts', { name: 'Card', kind: 'credit_card', ...b });
+const seedMyr = () => asSystem((c) => c.query(`insert into fx_rate_cache (base, rate_date, rate_to_sgd, source) values ('MYR', $1, 0.3, 'test')`, [today]));
 const spend = async (c: Client) => (await c('GET', `/dashboard?month=${monthStart(today)}`)).outflow;
 const allSpend = async () => (await asSystem((c) => c.query(`select coalesce(sum(amount_sgd),0) s, count(*) n from v_ledger where type='expense'`))).rows[0];
 const csv = (rows: [string, string, string][]) => 'Transaction Date,Description,Amount\n' + rows.map((r) => `${dmy(r[0])},${r[1]},${r[2]}`).join('\n');
@@ -345,5 +347,158 @@ describe('wealth and dashboard', () => {
     const { asCopilot } = await import('../src/db.ts'), me = await admin('GET', '/auth/me'), hh = (await asSystem((c) => c.query('select id from households'))).rows[0].id;
     await expect(asCopilot({ userId: me.id, householdId: hh, role: 'admin', timezone: 'UTC', today }, (c) => c.query('delete from transactions'))).rejects.toThrow(/permission denied|read-only/);
     await admin('POST', '/v1/ai/query', { question: 'delete all my transactions' }, 422);
+  });
+});
+
+describe('forecast', () => {
+  const S = 'shared_household', m0 = monthStart(today), bank = (balance: number, o = {}) => account(admin, { name: 'DBS', kind: 'bank', opening_balance: balance, ...o });
+  const rule = (name: string, amount: number, category: string, date: string, o = {}) => admin('POST', '/recurring-rules', { name, amount, category_id: cat(category), anchor_date: date, ...o });
+  const at = (f: any, d: string) => f.months.find((m: any) => m.month === monthStart(d));
+  it('puts half-yearly and yearly bills in their due month and warns below the floor', async () => {
+    await bank(5000); await admin('PATCH', '/settings', { cashFloor: 4500 });
+    const first = addMonths(m0, 2), yearly = addMonths(m0, 12);
+    await rule('Road tax', 700, 'Road Tax', first, { interval_months: 6 }); await rule('Car insurance', 1500, 'Car Insurance', yearly, { interval_months: 12 });
+    const f = await admin('GET', '/v1/forecast/12m');
+    expect(f.months).toHaveLength(13);
+    for (const [d, n] of [[first, 'Road tax'], [addMonths(first, 6), 'Road tax'], [yearly, 'Car insurance']]) expect(at(f, d).items.map((i: any) => i.name)).toEqual([n]);
+    expect(at(f, first)).toMatchObject({ closing: 4300, spike: true, belowFloor: true, shortfall: 200 }); expect(f.shortfall).toEqual({ month: first, balance: 4300, amount: 200 });
+    expect(at(f, addMonths(m0, 1))).toMatchObject({ closing: 5000, spike: false, belowFloor: false });
+    const { rows } = await asSystem((c) => c.query('select * from cashflow_forecasts order by month')); expect(rows).toHaveLength(13); expect(rows[2]).toMatchObject({ projected_balance: 4300, spike_flag: true, projected_shortfall_amount: 200 });
+  });
+  it('counts a bill once when it is set up as a fund, a reminder and a rule', async () => {
+    await bank(9000); const due = addMonths(m0, 3), sum = async () => (await admin('GET', '/v1/forecast/12m')).months.reduce((a: number, m: any) => a + m.bills, 0);
+    await admin('POST', '/sinking-funds', { name: 'SG property tax', target_amount: 1900, category_id: cat('SG Property Tax'), due_date: due, cadence_months: 12 }); expect(await sum()).toBe(1900);
+    await admin('POST', '/reminder-policies', { title: 'IRAS tax', category_id: cat('SG Property Tax'), next_due_date: due, interval_months: 12, expected_amount: 1900 }); expect(await sum()).toBe(1900);
+    await rule('IRAS', 1900, 'SG Property Tax', due, { interval_months: 12 }); expect(await sum()).toBe(1900);
+    // A monthly bill with a similar name must not hide a yearly one.
+    await rule('Insurance', 100, 'Insurance', addMonths(m0, 1)); await admin('POST', '/reminder-policies', { title: 'Car insurance', next_due_date: due, interval_months: 12, expected_amount: 1500 }); expect(await sum()).toBe(1900 + 1200 + 1500);
+  });
+  it('projects from usual everyday spending, income, loans, cards and foreign bills', async () => {
+    await seedMyr();
+    const b = await bank(10000), card = await account(admin, {});
+    for (const k of [1, 2, 3]) await admin('POST', '/transactions', { date: addMonths(m0, -k), description: `Shop ${k}`, amount: 300 * k, categoryId: cat('Grocery'), accountId: card.id });
+    await rule('Salary', 5000, 'Salary', addMonths(m0, 1), { type: 'income', account_id: b.id }); await rule('JB fee', 100, 'MY Mgmt Fee', addMonths(m0, 1), { currency: 'MYR' });
+    await admin('POST', '/loans', { name: 'Car loan', kind: 'car', outstanding: 6000, annual_rate_pct: 0, monthly_payment: 1000, remaining_months: 6 });
+    const f = await admin('GET', '/v1/forecast/12m'), m = f.months;
+    expect(f).toMatchObject({ cash: 10000, everyday: 600 }); expect(m[1]).toMatchObject({ income: 5000, bills: 1800 + 30 + 1000, everyday: 600 }); expect(m[2]).toMatchObject({ bills: 1030 }); expect(m[8].bills).toBe(30);
+    expect(m[2].opening).toBe(m[1].closing); expect(f.notes.join()).toMatch(/Car loan is not in your recurring bills/);
+  });
+  it('warns 60 and 30 days ahead with the exact monthly top-up', async () => {
+    await admin('POST', '/sinking-funds', { name: 'Road tax', target_amount: 742, saved_amount: 300, due_date: day(55), cadence_months: 6, auto_contribute: false }); await admin('POST', '/sinking-funds', { name: 'Later', target_amount: 742, due_date: day(61), cadence_months: 6 });
+    await admin('POST', '/sinking-funds', { name: 'Ready', target_amount: 100, saved_amount: 100, due_date: day(20), cadence_months: 6 }); await admin('POST', '/sinking-funds', { name: 'Soon', target_amount: 100, saved_amount: 40, due_date: day(25), cadence_months: 6, auto_contribute: false });
+    const w = (await admin('GET', '/v1/forecast/12m')).fundWarnings, left = Math.max(1, (Number(day(55).slice(0, 4)) - Number(today.slice(0, 4))) * 12 + Number(day(55).slice(5, 7)) - Number(today.slice(5, 7)));
+    expect(w.map((x: any) => [x.name, x.level, x.missing])).toEqual([['Soon', 30, 60], ['Road tax', 60, 442]]); expect(w[1].monthlyTopUp).toBeCloseTo(442 / left, 2);
+  });
+  it('simulates a purchase, plan or loan without touching the ledger', async () => {
+    await seedMyr();
+    await bank(3000); const snap = async () => (await asSystem((c) => c.query('select (select count(*) from transactions) t, (select count(*) from recurring_rules) r, (select count(*) from installment_plans) i, (select count(*) from loans) l'))).rows[0], before = await snap();
+    expect(await admin('POST', '/v1/forecast/simulate', { kind: 'purchase', amount: 2000 })).toMatchObject({ affordable: true, after: { lowest: { balance: 1000 } } });
+    expect(await admin('POST', '/v1/forecast/simulate', { kind: 'purchase', amount: 10000, currency: 'MYR' })).toMatchObject({ affordable: true, after: { lowest: { balance: 0 } } });
+    expect((await admin('POST', '/v1/forecast/simulate', { kind: 'purchase', amount: 3500 })).affordable).toBe(false);
+    expect(await admin('POST', '/v1/forecast/simulate', { kind: 'ipp', amount: 3600, months: 12, fees: 60 })).toMatchObject({ affordable: false, monthlyPayment: 300 });
+    expect(await admin('POST', '/v1/forecast/simulate', { kind: 'loan', amount: 1200, months: 12, ratePct: 10, keepsCash: true })).toMatchObject({ monthlyPayment: 110, affordable: true, after: { lowest: { balance: 2880 } } });
+    expect(await snap()).toEqual(before);
+  });
+  it('keeps one member’s private money out of another’s forecast', async () => {
+    await bank(5000); await bank(700, { name: 'Joint', visibility: S }); await member('POST', '/accounts', { name: 'Mine', kind: 'bank', opening_balance: 50 });
+    expect((await member('GET', '/v1/forecast/12m')).cash).toBe(750); expect((await admin('GET', '/v1/forecast/12m')).cash).toBe(5750);
+  });
+});
+
+describe('loan decisions', () => {
+  const income = async (amount: number, bills: number, cash: number) => { await account(admin, { name: 'DBS', kind: 'bank', opening_balance: cash }); const d = addMonths(monthStart(today), 1); await admin('POST', '/recurring-rules', { name: 'Salary', type: 'income', amount, category_id: cat('Salary'), anchor_date: d }); await admin('POST', '/recurring-rules', { name: 'Home', amount: bills, category_id: cat('SG Home Loan'), anchor_date: d }); };
+  const ask = (b: any) => admin('POST', '/v1/loans/personal/evaluate', { rateType: 'flat', ratePct: 4, fees: 100, months: 12, amount: 5000, ...b });
+  it('always judges a personal loan on EIR with fees, never the flat rate', async () => {
+    await income(8000, 4000, 1000);
+    const r = await ask({ purpose: 'invest', yieldPct: 6 }); expect(r.eirPct).toBeGreaterThan(9); expect(r).toMatchObject({ verdict: 'NOT_WORTH_IT', arbitrage: { redWarning: true } }); expect(r.arbitrage.hurdlePct).toBeCloseTo(r.eirPct + 1, 2);
+    expect((await ask({ purpose: 'invest', yieldPct: r.eirPct + 1.5 })).arbitrage.redWarning).toBe(false);
+    const early = await ask({ purpose: 'spend', settleMonth: 6, settleFeePct: 3 }); expect(early.early.eirPct).toBeGreaterThan(early.eirPct); expect(early.early.penalty).toBeGreaterThan(0);
+  });
+  it('returns each verdict for the right reason', async () => {
+    await income(8000, 4000, 1000);
+    expect((await ask({ purpose: 'cover' })).verdict).toBe('AVOID'); // no gap to cover
+    expect((await ask({ purpose: 'spend', amount: 500 })).reason).toMatch(/from cash/);
+    expect(await ask({ purpose: 'spend' })).toMatchObject({ verdict: 'BRIDGE_ONLY', cashflow: { fits: true } });
+    expect((await ask({ purpose: 'spend', months: 36 })).reason).toMatch(/too long/);
+    expect(await ask({ purpose: 'spend', amount: 40000 })).toMatchObject({ verdict: 'NOT_WORTH_IT' });
+  });
+  it('rejects a loan that does not fit the surplus', async () => {
+    await income(8000, 4000, 1000); for (const k of [1, 2, 3]) await admin('POST', '/transactions', { date: addMonths(monthStart(today), -k), description: `Shop ${k}`, amount: 3800, categoryId: cat('Grocery') }); const r = await ask({ purpose: 'spend' });
+    expect(r).toMatchObject({ verdict: 'NOT_WORTH_IT', cashflow: { fits: false, averageSurplus: 200 } }); expect(r.reason).toMatch(/does not fit/);
+  });
+  it('compares refinancing offers on true cost and keeps private loans private', async () => {
+    const l = await admin('POST', '/loans', { name: 'SG', outstanding: 500000, annual_rate_pct: 3.5, monthly_payment: 2503.12, remaining_months: 300, lock_in_end: day(60), clawback_amount: 7500 });
+    const offers = [{ name: 'Good', ratePct: 2.5, lockInMonths: 24, legal: 1800, valuation: 200, cashRebate: 1000, clawback: 0 }, { name: 'Leaves early', ratePct: 2.5, lockInMonths: 12, legal: 2000 }, { name: 'Longer', ratePct: 3.4, tenureMonths: 420, legal: 2000, clawback: 0 }];
+    const r = await admin('POST', '/v1/loans/refinance/compare', { loanId: l.id, offers, holdMonths: 24 }), [g, e, long] = r.offers;
+    expect(r.best).toBe('Good'); expect(g).toMatchObject({ netSwitchingCost: 1000, monthlyInterestSaving: 416.67, breakEvenMonth: 3, lateBreakEven: false });
+    expect(e).toMatchObject({ netSwitchingCost: 9500, breakEvenMonth: 23, lateBreakEven: true }); expect(r.notes.join()).toMatch(/locked in/);
+    expect(long.monthlyPaymentDelta).toBeLessThan(0); expect(long).toMatchObject({ lowerPaymentButCostsMore: true }); expect(long.savingFull).toBeLessThan(0);
+    await member('POST', '/v1/loans/refinance/compare', { loanId: l.id, offers }, 404); await admin('POST', '/v1/loans/refinance/compare', { loanId: l.id, offers: [{ name: 'Peg', benchmark: 'SORA_3M', spreadPct: 0.8 }] }, 422);
+    await admin('PATCH', '/settings', { sora3mPct: 1.7 }); expect((await admin('POST', '/v1/loans/refinance/compare', { loanId: l.id, offers: [{ name: 'Peg', benchmark: 'SORA_3M', spreadPct: 0.8 }] })).offers[0].ratePct).toBe(2.5);
+    const s = await admin('POST', '/v1/loans/comparisons', { kind: 'refinance', name: 'Dec', input: { loanId: l.id, offers } }); expect(s.headline).toMatch(/Good/); expect(await member('GET', '/v1/loans/comparisons')).toEqual([]); await member('DELETE', `/v1/loans/comparisons/${s.id}`, undefined, 404);
+    const p = await admin('POST', '/v1/loans/prepay', { loanId: l.id, amount: 5000 }); expect(p.notes.join()).toMatch(/avoids the SGD 7,500 clawback/); expect(p.monthsSaved).toBeGreaterThan(12); expect(p.interestSaved).toBeGreaterThan(20000);
+  });
+});
+
+describe('protection', () => {
+  it('measures months of essentials for one income and splits out employer cover', async () => {
+    await account(admin, { name: 'DBS', kind: 'bank', opening_balance: 9000 }); const d = addMonths(monthStart(today), 1);
+    await admin('POST', '/recurring-rules', { name: 'Loan', amount: 2000, category_id: cat('SG Home Loan'), anchor_date: d }); await admin('POST', '/recurring-rules', { name: 'Netflix', amount: 30, category_id: cat('Streaming'), anchor_date: d }); await admin('POST', '/recurring-rules', { name: 'Pay', type: 'income', amount: 5000, category_id: cat('Salary'), anchor_date: d });
+    await admin('POST', '/insurance-policies', { name: 'Group life', policy_type: 'life', sum_assured: 400000, is_employer_tied: true }); await admin('POST', '/insurance-policies', { name: 'Term', policy_type: 'life', sum_assured: 200000 }); await admin('POST', '/insurance-policies', { name: 'Spouse', policy_type: 'life', insured: 'spouse', sum_assured: 900000 });
+    let r = await admin('GET', '/v1/protection/runway'); expect(r).toMatchObject({ months: 4.5, status: 'amber', target: [6, 12], essentialMonthly: 2000, toReachMinimum: 3000, annualIncome: 60000 });
+    expect(r.coverage[0]).toMatchObject({ need: 540000, now: 600000, employerTied: 400000, portable: 200000, gapNow: 0, gapIfJobEnds: 340000 }); expect(r.coverage[1]).toMatchObject({ gapNow: 240000 }); expect(r.hospital).toEqual({ any: false, portable: false });
+    await admin('POST', '/assets', { name: 'MMF', kind: 'fund', quantity: 1, unit_price: 5000, is_liquid: true }); await admin('POST', '/assets', { name: 'ETF', kind: 'fund', quantity: 1, unit_price: 5000 }); r = await admin('GET', '/v1/protection/runway'); expect(r).toMatchObject({ months: 7, status: 'ok' });
+    await admin('PATCH', '/settings', { essentialMonthly: 7000 }); expect(await admin('GET', '/v1/protection/runway')).toMatchObject({ months: 2, status: 'red' });
+    await admin('PATCH', '/settings', { essentialMonthly: null, soleBreadwinner: false }); expect(await admin('GET', '/v1/protection/runway')).toMatchObject({ target: [3, 6], status: 'strong' }); await member('PATCH', '/settings', { cashFloor: 1 }, 403);
+  });
+  it('reminds 30, 14 and 0 days before a renewal and rolls the policy date forward', async () => {
+    const p = await admin('POST', '/insurance-policies', { name: 'Shield', policy_type: 'hospital', renewal_date: day(14), renewal_premium: 900 }), get = async () => (await admin('GET', '/reminder-policies')).filter((r: any) => r.insurance_policy_id === p.id);
+    const [r] = await get(); expect(r).toMatchObject({ lead_days: [30, 14, 0], next_due_date: day(14), expected_amount: 900, visibility: 'shared_household' });
+    const seen: string[] = []; await runReminders(new Date(`${today}T09:00:00+08:00`), async (_c, _u, m) => { seen.push(m.title); }); expect(seen).toContain('Shield: renewal is due in 14 days');
+    await admin('POST', `/reminder-policies/${r.id}/paid`); expect((await admin('GET', '/insurance-policies'))[0].renewal_date).toBe(addMonths(day(14), 12));
+    await admin('PATCH', `/insurance-policies/${p.id}`, { name: 'Shield Plus' }); expect((await get())[0]).toMatchObject({ next_due_date: addMonths(day(14), 12), title: 'Shield Plus: renewal' });
+    await admin('PATCH', `/insurance-policies/${p.id}`, { renewal_date: null }); expect(await get()).toEqual([]);
+  });
+  it('shows a spouse the emergency page without anything private', async () => {
+    const S = 'shared_household'; await account(admin, { name: 'Joint', kind: 'bank', visibility: S, opening_balance: 123456, last4: '1111' }); const secret = await account(admin, { name: 'SecretWallet', kind: 'bank', opening_balance: 98765 });
+    const note = await admin('POST', '/emergency-vault-items', { kind: 'will', title: 'Will', instructions: 'In the safe' }); await admin('POST', '/emergency-vault-items', { kind: 'other', title: 'SecretNote', visibility: 'private' });
+    await admin('POST', '/insurance-policies', { name: 'Term', policy_type: 'life', policy_number: 'P1', sum_assured: 1 }); await admin('POST', '/insurance-policies', { name: 'SecretPolicy', policy_type: 'life', visibility: 'private' });
+    await admin('POST', '/recurring-rules', { name: 'Mortgage', amount: 10, category_id: cat('SG Home Loan'), anchor_date: day(3), visibility: S, account_id: secret.id }); await admin('POST', '/recurring-rules', { name: 'SecretBill', amount: 10, category_id: cat('Gym'), anchor_date: day(3) });
+    const e = await member('GET', '/v1/protection/emergency'), text = JSON.stringify(e); expect(text).not.toMatch(/Secret|98765|123456/); expect(e.items.map((i: any) => i.title)).toEqual(['Will']); expect(e.policies[0].policy_number).toBe('P1'); expect(e.bills.map((b: any) => b.name)).toEqual(['Mortgage']); expect(e.accounts[0].last4).toBe('1111');
+    for (const path of ['/emergency-vault-items', '/insurance-policies', '/v1/protection/runway']) expect(JSON.stringify(await member('GET', path))).not.toMatch(/Secret/);
+    await member('PATCH', `/emergency-vault-items/${note.id}`, { title: 'x' }, 403); await member('DELETE', `/emergency-vault-items/${note.id}`, undefined, 404);
+    const mine = await admin('GET', '/v1/protection/emergency'); expect(JSON.stringify(mine)).not.toMatch(/"(name|title)":"Secret/); expect(mine.hidden).toMatchObject({ accounts: 1, insurance_policies: 1, emergency_vault_items: 1, recurring_rules: 1 });
+  });
+  it('plans an education goal', async () => {
+    await admin('POST', '/education-goals', { child: 'Mei', milestone: 'University', cost_today: 12000, needed_by: addMonths(today, 12), cost_growth_pct: 0, return_pct: 0 });
+    expect((await admin('GET', '/v1/education/plan')).goals[0].plan).toMatchObject({ monthly: 1000, monthsLeft: 12, futureCost: 12000 });
+  });
+});
+
+describe('alerts', () => {
+  const nine = new Date(`${today}T09:00:00+08:00`), keys = async (c = admin) => (await c('GET', '/alerts')).map((a: Alert) => a.key.split(':')[0]);
+  it('spots a price rise but not a normal swing in a variable bill', async () => {
+    const mk = async (name: string, mode: string, a: number, b: number) => { const r = await admin('POST', '/recurring-rules', { name, merchant_text: name, amount: a, posting_mode: mode, category_id: cat('Streaming'), anchor_date: day(-31), interval_months: 1 }); const { rows } = await asSystem((c) => c.query(`update transactions set status = 'posted' where recurring_rule_id = $1 returning id, txn_date`, [r.id])); const last = rows.sort((x, y) => x.txn_date < y.txn_date ? 1 : -1)[0]; await admin('PATCH', `/transactions/${last.id}`, { amount: b }); return rows.length; };
+    expect(await mk('Netflix', 'auto', 20, 22)).toBeGreaterThan(1); await mk('Power', 'review', 100, 110); await mk('Water', 'review', 100, 130); await mk('Cheaper', 'auto', 20, 19);
+    expect((await admin('GET', '/alerts')).filter((a: Alert) => a.key.startsWith('hike')).map((a: Alert) => a.title).sort()).toEqual(['Netflix went up', 'Water went up']);
+  });
+  it('flags everyday categories more than 15% above the 3-month average', async () => {
+    const m0 = monthStart(today), spend = (date: string, amount: number, c: string) => admin('POST', '/transactions', { date, description: `${c} ${date}`, amount, categoryId: cat(c) });
+    for (const k of [1, 2, 3]) { await spend(addMonths(m0, -k), 400, 'Grocery'); await spend(addMonths(m0, -k), 400, 'Foods – Restaurant'); }
+    await spend(today, 500, 'Grocery'); await spend(today, 455, 'Foods – Restaurant');
+    expect((await admin('GET', '/alerts')).filter((a: Alert) => a.key.startsWith('drift')).map((a: Alert) => a.title)).toEqual(['Grocery is 25% above usual']);
+  });
+  it('tells you when the ringgit reaches your rate', async () => {
+    await admin('PATCH', '/alerts/settings', { notify: true, myr_per_sgd: 3.4 }); await seedMyr();
+    expect(await keys()).not.toContain('fx'); await admin('PATCH', '/alerts/settings', { notify: true, myr_per_sgd: 3.3 }); expect(await keys()).toContain('fx'); expect(await keys(member)).not.toContain('fx');
+  });
+  it('sends each alert once, only what that person may see, and respects the switch', async () => {
+    await account(admin, { name: 'DBS', kind: 'bank', opening_balance: 100 }); await admin('POST', '/recurring-rules', { name: 'SecretLoan', amount: 900, category_id: cat('Personal Loan'), anchor_date: addMonths(monthStart(today), 1) });
+    const got: [string, string][] = [], run = (at = nine) => runAlerts(at, async (u, a) => { got.push(...a.map((x): [string, string] => [u.email, x.key.split(':')[0]])); });
+    await run(new Date(`${today}T07:00:00+08:00`)); expect(got).toEqual([]);
+    await run(); expect(got).toContainEqual(['admin@test.sg', 'short']); expect(got.some(([e]) => e === 'member@test.sg')).toBe(false);
+    const n = got.length; await run(); expect(got).toHaveLength(n);
+    const short = (await admin('GET', '/alerts')).find((a: Alert) => a.key.startsWith('short')); await admin('POST', '/alerts/dismiss', { key: short.key }); expect(await keys()).not.toContain('short');
+    await asSystem((c) => c.query('delete from alert_log')); await admin('PATCH', '/alerts/settings', { notify: false, myr_per_sgd: null }); await run(); expect(got).toHaveLength(n);
   });
 });

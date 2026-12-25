@@ -13,8 +13,12 @@ export const validPushEndpoint = (u: string) => { try { const x = new URL(u); re
 export type Sender = (channel: 'email' | 'web_push', user: { id: string; email: string }, msg: { title: string; body: string; pay: string; snooze: string; open: string }) => Promise<void>;
 const send: Sender = async (channel, user, m) => {
   if (channel === 'email') return sendMail({ to: user.email, subject: m.title, text: m.body, links: [{ label: 'Mark paid', url: m.pay }, { label: 'Snooze 3 days', url: m.snooze }, { label: 'Open Radar', url: m.open }] });
+  return pushTo(user.id, m);
+};
+/** Sends to every browser this person has subscribed. */
+export async function pushTo(userId: string, m: { title: string; body: string; open: string }) {
   if (!pushOn) throw new Error('Web push keys are not configured');
-  const subs = await asSystem(async (c) => (await c.query('select * from push_subscriptions where user_id = $1', [user.id])).rows);
+  const subs = await asSystem(async (c) => (await c.query('select * from push_subscriptions where user_id = $1', [userId])).rows);
   if (!subs.length) throw new Error('No browser is subscribed');
   let ok = 0, last = '';
   for (const s of subs) {
@@ -25,7 +29,7 @@ const send: Sender = async (channel, user, m) => {
     }
   }
   if (!ok) throw new Error(last);
-};
+}
 
 /** Which reminder (days before due; negative = overdue) falls on `today`, if any. */
 export function dueOffset(p: { next_due_date: string; lead_days: number[]; overdue_escalation: boolean; snoozed_until: string | null }, today: string): number | null {

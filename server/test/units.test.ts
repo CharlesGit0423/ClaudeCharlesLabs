@@ -1,6 +1,8 @@
 import PDFDocument from 'pdfkit';
 import { describe, expect, it } from 'vitest';
 import { compile, planByRules } from '../src/copilot.ts';
+import { compareRefinance, eirOfFlows, loanCost, prepay, schedule } from '../src/decisions.ts';
+import { project } from '../src/forecast.ts';
 import { parseQuickAdd, sliceAmount } from '../src/ledger.ts';
 import { redact } from '../src/llm.ts';
 import { parseChart } from '../src/market.ts';
@@ -127,3 +129,26 @@ describe('copilot planning', () => {
   });
 });
 it('parses Yahoo chart data and skips gaps', () => expect(parseChart({ chart: { result: [{ meta: { currency: 'SGD', gmtoffset: 0 }, timestamp: [1766448000, 1766534400], indicators: { quote: [{ close: [0.31, null] }] } }] } }).points).toEqual([{ date: '2025-12-23', value: 0.31 }]));
+
+describe('forecast and loan decisions', () => {
+  it('pro-rates everyday spending this month and carries balances forward', () => {
+    const m = project({ today: '2026-06-15', cash: 1000, floor: 0, everyday: 300, otherIncome: 200, otherIncomeReceived: 200, events: [{ date: '2026-08-31', name: 'Tax', amount: -5000, periodic: true, kind: 'bill' }] });
+    expect(m[0]).toMatchObject({ partial: true, income: 0, everyday: 150, closing: 850 }); expect(m[1]).toMatchObject({ opening: 850, closing: 750 }); expect(m[2]).toMatchObject({ month: '2026-08-01', closing: -4350, spike: true, shortfall: 4350 }); expect(m[12].month).toBe('2027-06-01');
+  });
+  it('turns a flat rate into its true yearly cost', () => {
+    const p = { amount: 10000, months: 12, ratePct: 5, rateType: 'flat' as const, fees: 200, settleMonth: null, settleFeePct: 0 }, c = loanCost(p);
+    expect(c.monthlyPayment).toBe(875); expect(c.eirPct).toBeCloseTo(eirOfFlows(9800, Array(12).fill(875))!, 2); expect(c.eirPct).toBeGreaterThan(13);
+    expect(loanCost({ ...p, ratePct: 12, rateType: 'reducing', fees: 0 }).eirPct).toBeCloseTo(12.68, 2);
+  });
+  it('amortises to zero, handles rate changes and interest-only months', () => {
+    const s = schedule({ balance: 100000, months: 120, rateAt: (m) => m > 24 ? 4 : 2 }); expect(s.rows).toHaveLength(120); expect(s.rows.at(-1)!.balance).toBeCloseTo(0, 6); expect(s.rows[24].payment).toBeGreaterThan(s.rows[0].payment);
+    const io = schedule({ balance: 120000, months: 60, interestOnlyMonths: 12, rateAt: () => 3 }); expect(io.rows[11]).toMatchObject({ payment: 300, balance: 120000 }); expect(io.rows.at(-1)!.balance).toBeCloseTo(0, 6);
+  });
+  it('separates a smaller payment from a real saving, and finds nothing when nothing helps', () => {
+    const cur = { balance: 300000, months: 240, ratePct: 3, interestOnlyMonths: 0 }, o = { name: 'A', ratePct: 3, lockInMonths: 0, thereafterRatePct: null, tenureMonths: 360, clawback: 0, legal: 0, valuation: 0, cashRebate: 0 };
+    const r = compareRefinance(cur, [o], 36); expect(r.offers[0]).toMatchObject({ lowerPaymentButCostsMore: true, breakEvenMonth: 0 }); expect(r.best).toBeNull();
+  });
+  it('shortens the loan when a yearly bonus goes in', () => {
+    const r = prepay({ balance: 12000, months: 12, ratePct: 0, interestOnlyMonths: 0 }, { amount: 3000, firstMonth: 1, yearly: true }); expect(r).toMatchObject({ monthlyPayment: 1000, monthsNow: 12, monthsWith: 9, monthsSaved: 3, interestSaved: 0 });
+  });
+});
