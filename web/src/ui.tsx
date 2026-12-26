@@ -9,7 +9,7 @@ export const useMe = () => useContext(MeCtx);
 
 const PATHS: Record<string, string> = {
   home: 'M3 11 12 4l9 7v9h-6v-6H9v6H3z', list: 'M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01', upload: 'M12 16V4M7 9l5-5 5 5M4 20h16', cycle: 'M4 9a8 8 0 0 1 14-3l2 2M20 4v4h-4M20 15a8 8 0 0 1-14 3l-2-2M4 20v-4h4', bell: 'M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 21h4',
-  trend: 'M3 17l6-6 4 4 8-9M15 6h6v6', scale: 'M12 4v16M7 20h10M5 7h14M5 7l-3 7h6zM19 7l-3 7h6z', shield: 'M12 3l8 3v6c0 5-3.5 8-8 9-4.500-1-8-4-8-9V6z', help: 'M12 8v8M8 12h8M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z',
+  card: 'M3 6h18v12H3zM3 10h18M7 15h3', trend: 'M3 17l6-6 4 4 8-9M15 6h6v6', scale: 'M12 4v16M7 20h10M5 7h14M5 7l-3 7h6zM19 7l-3 7h6z', shield: 'M12 3l8 3v6c0 5-3.5 8-8 9-4.500-1-8-4-8-9V6z', help: 'M12 8v8M8 12h8M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z',
   wealth: 'M4 20V10M10 20V4M16 20v-7M21 20H3', chat: 'M4 5h16v11H9l-5 4z', cog: 'M4 7h10M18 7h2M4 17h2M10 17h10M16 4v6M8 14v6', lock: 'M6 11h12v9H6zM9 11V8a3 3 0 0 1 6 0v3', ok: 'M5 12l5 5 9-10', warn: 'M12 4 2.5 20h19zM12 10v4M12 17h.01', bad: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v6M12 16h.01', more: 'M5 12h.01M12 12h.01M19 12h.01',
 };
 export const Icon = ({ n }: { n: string }) => <svg className="icon" viewBox="0 0 24 24" aria-hidden="true"><path d={PATHS[n]} /></svg>;

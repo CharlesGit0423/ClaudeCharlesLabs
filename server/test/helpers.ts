@@ -43,9 +43,9 @@ export async function family() {
   const cat = (n: string) => cats.find((c: any) => c.name === n).id;
   return { admin, member, cat };
 }
-export async function upload(c: Client, accountId: string, name: string, data: string | Buffer, password = '', expect = 200) {
+export async function upload(c: Client, accountId: string, name: string, data: string | Buffer, password = '', expect = 200, billMonth = '') {
   const part = (n: string, v: string) => `--XX\r\nContent-Disposition: form-data; name="${n}"\r\n\r\n${v}\r\n`;
-  const __form = Buffer.concat([Buffer.from(part('accountId', accountId) + part('password', password) + `--XX\r\nContent-Disposition: form-data; name="file"; filename="${name}"\r\nContent-Type: application/octet-stream\r\n\r\n`), Buffer.from(data), Buffer.from('\r\n--XX--\r\n')]);
+  const __form = Buffer.concat([Buffer.from(part('accountId', accountId) + part('password', password) + (billMonth ? part('billMonth', billMonth) : '') + `--XX\r\nContent-Disposition: form-data; name="file"; filename="${name}"\r\nContent-Type: application/octet-stream\r\n\r\n`), Buffer.from(data), Buffer.from('\r\n--XX--\r\n')]);
   const r = await c('POST', '/imports', { __form }, expect);
   return expect === 200 ? c('GET', `/imports/${r.id}`) : r;
 }

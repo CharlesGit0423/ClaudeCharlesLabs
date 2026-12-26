@@ -1,3 +1,4 @@
+import { cardBills } from './bills.ts';
 import { config } from './config.ts';
 import { asReader, asSystem, type Ctx, type Db } from './db.ts';
 import { loadBaseline, outlook, project } from './forecast.ts';
@@ -8,6 +9,7 @@ import { addMonths, localParts, monthStart } from './util.ts';
 
 export type Alert = { key: string; level: 'bad' | 'warn' | 'info'; title: string; detail: string; link: string };
 const cash = (n: number, cur = 'SGD', d = 0) => `${{ SGD: 'S$', MYR: 'RM', USD: 'US$' }[cur]}${Math.abs(n).toLocaleString('en-SG', { minimumFractionDigits: d, maximumFractionDigits: d })}`;
+const dayLabel = (d: string) => new Date(d + 'T00:00:00Z').toLocaleDateString('en-SG', { day: 'numeric', month: 'short', timeZone: 'UTC' });
 const monthLabel = (d: string) => new Date(d + 'T00:00:00Z').toLocaleDateString('en-SG', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 
 /** A charge that went up since the cycle before. Bills that vary need a bigger jump. */
@@ -41,6 +43,12 @@ export async function currentAlerts(c: Db, x: Ctx): Promise<Alert[]> {
   const hasData = l.rules.length > 0 || l.base.cash !== 0;
   if (hasData && shortfall) out.push({ key: `short:${shortfall.month}`, level: 'bad', title: `Cash runs short in ${monthLabel(shortfall.month)}`, detail: l.base.floor > 0 ? `Projected at ${shortfall.balance < 0 ? '−' : ''}${cash(shortfall.balance)}, which is ${cash(shortfall.amount)} below your floor of ${cash(l.base.floor)}.` : `Projected ${cash(shortfall.balance)} overdrawn.`, link: '/forecast' });
   for (const f of l.fundWarnings) out.push({ key: `fund:${f.id}:${f.dueDate}:${f.level}`, level: f.level === 30 ? 'bad' : 'warn', title: `${f.name} is due in ${f.days} day${f.days === 1 ? '' : 's'}`, detail: `${cash(f.missing, f.currency)} still to set aside of ${cash(f.target, f.currency)}. ${f.level === 30 ? 'Set it aside now.' : `Set aside ${cash(f.monthlyTopUp, f.currency)} a month.`}`, link: '/forecast' });
+  for (const { card, bills } of await cardBills(c, x)) if (card.owner_id === x.userId || card.visibility === 'shared_household') for (const b of bills) {
+    if (!(b.status === 'due' && b.daysToDue <= 7 || b.status === 'late' && b.daysToDue >= -5)) continue;
+    const tier = b.status === 'late' ? 'late' : b.daysToDue <= 1 ? 1 : 7, when = b.daysToDue === 0 ? 'today' : b.daysToDue === 1 ? 'tomorrow' : `in ${b.daysToDue} days`;
+    out.push({ key: `card:${card.id}:${b.month}:${tier}`, level: tier === 7 ? 'warn' : 'bad', title: b.status === 'late' ? `${card.name} bill was due ${dayLabel(b.due)}` : `${card.name} bill is due ${when}`, link: `/cards?card=${card.id}&month=${b.month}`,
+      detail: b.status === 'late' ? `No payment is recorded for ${cash(b.remaining, card.currency, 2)}.` : `Pay ${cash(b.remaining, card.currency, 2)} by ${dayLabel(b.due)}.${b.bankAmount === null ? ' This is worked out from your entries, so check it against the bank’s bill.' : ''}` });
+  }
   if (hasData) {
     const r = await runway(c, x, l);
     if (r.status === 'red' || r.status === 'amber') out.push({ key: `runway:${r.status}:${monthStart(x.today)}`, level: r.status === 'red' ? 'bad' : 'warn', title: `Emergency buffer covers ${r.months} months`, detail: `The target is at least ${r.target[0]} months of essentials. ${cash(r.toReachMinimum!)} more gets you there.`, link: '/protection' });
