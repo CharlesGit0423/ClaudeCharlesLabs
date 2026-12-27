@@ -106,7 +106,9 @@ export async function loadBaseline(c: Db, x: Ctx) {
   const first = (await q(`select min(txn_date) d from transactions where status = 'posted'`))[0].d as string | null, full = first ? Math.min(3, monthsBetween(first, m0) - (first.slice(8) > '07' ? 1 : 0)) : 0;
   const of = (type: string, now: boolean, f = (_: any) => true) => hist.filter((h) => h.type === type && (h.month === m0) === now && (now || h.month >= addMonths(m0, -Math.max(1, full))) && f(h)).reduce((a, h) => a + h.s, 0);
   const day = Number(today.slice(8)), scaled = !full && day >= 7, avg = (type: string, f?: (r: any) => boolean) => round2(Math.max(0, full ? of(type, false, f) / full : scaled && type === 'expense' ? of(type, true, f) / day * daysInMonth(today) : 0));
-  const everyday = avg('expense'), otherIncome = avg('income'), otherIncomeReceived = of('income', true);
+  // Money to family is not spending, but it leaves the accounts, so cash has to cover it.
+  for (const r of await q(`select month, category as cat, sum(amount_sgd) s from v_ledger where type = 'family' and not is_irregular and txn_date >= $1 and txn_date <= $2 group by 1,2`, [addMonths(m0, -3), today])) hist.push({ ...r, type: 'family', is_fixed: false });
+  const family = full ? avg('family') : round2(Math.max(0, of('family', true))), everyday = round2(avg('expense') + family), otherIncome = avg('income'), otherIncomeReceived = of('income', true);
   if (scaled) notes.push('Everyday spending is estimated from this month so far. It gets steadier after a full month of entries.');
   else if (!full) notes.push('There is not enough history yet to estimate everyday spending, so the real balance will be lower than shown.');
   if (!rules.some((r) => r.type === 'income') && !otherIncome) notes.push('No regular income is recorded. Add your salary under Plans > Recurring bills and income.');
@@ -121,7 +123,7 @@ export async function loadBaseline(c: Db, x: Ctx) {
   const base: Baseline = { today, cash: round2(cash), floor: set.cashFloor, everyday, otherIncome, otherIncomeReceived, events };
   // Monthly equivalents, used for affordability and the emergency buffer.
   const monthly = (e: { amount: number; currency: string; interval_months?: number; cadence_months?: number }) => sgd(e.amount, e.currency) / (e.interval_months ?? e.cadence_months ?? 1);
-  return { base, notes, fundWarnings, reserved, cardsOwed: round2(owed), rules, funds, reminders, loans, monthly, sgd, avg, set };
+  return { base, notes, fundWarnings, reserved, cardsOwed: round2(owed), rules, funds, reminders, loans, monthly, sgd, avg, family, set };
 }
 type Loaded = Awaited<ReturnType<typeof loadBaseline>>;
 

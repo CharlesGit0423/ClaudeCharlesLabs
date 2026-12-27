@@ -37,6 +37,7 @@ export const manualRate = (orig: number, sgd: number) => Number((sgd / orig).toF
 
 /** Resolve FX first (it may call out), then insert inside the caller's transaction. */
 export async function createTransaction(c: Db, x: Ctx, t: TxnInput, fx: { rate: number; source: string }) {
+  t = { ...t, ...await typeAndCategory(c, t.type, t.categoryId) };
   if (t.type === 'transfer' && !t.accountId) throw new AppError(422, 'Choose the account the transfer comes from.');
   if (t.type !== 'transfer' && !t.categoryId) throw new AppError(422, 'Choose a category.');
   const acct = t.accountId ? (await c.query('select visibility, kind from accounts where id = $1', [t.accountId])).rows[0] : null;
@@ -44,7 +45,7 @@ export async function createTransaction(c: Db, x: Ctx, t: TxnInput, fx: { rate: 
   const { rows: [r] } = await c.query(
     `insert into transactions (id, household_id, owner_id, visibility, account_id, transfer_account_id, category_id, property_id, sinking_fund_id, type, txn_date, description, merchant_key, country, original_amount, original_currency, fx_rate_to_sgd, fx_source, converted_sgd_amount, is_irregular, origin, payment_method)
      values (coalesce($1, gen_random_uuid()),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,0,$19,$20,$21) on conflict (id) do nothing returning *`,
-    [t.id ?? null, x.householdId, x.userId, vis ?? 'private', t.accountId ?? null, t.type === 'transfer' ? t.transferAccountId ?? null : null, t.type === 'transfer' ? null : t.categoryId, t.propertyId ?? null, t.sinkingFundId ?? null,
+    [t.id ?? null, x.householdId, x.userId, vis ?? 'private', t.accountId ?? null, t.type === 'transfer' ? t.transferAccountId ?? null : null, t.categoryId ?? null, t.propertyId ?? null, t.sinkingFundId ?? null,
       t.type, t.date, t.description, merchantKey(t.description), t.country ?? (t.currency === 'MYR' ? 'MY' : 'SG'), t.amount, t.currency, fx.rate, fx.source, t.irregular || !!t.salary?.isBonus, t.origin, method]);
   if (!r) { // same client id sent twice (offline retry)
     const { rows: [old] } = await c.query('select * from transactions where id = $1 and owner_id = $2', [t.id, x.userId]);
@@ -56,6 +57,11 @@ export async function createTransaction(c: Db, x: Ctx, t: TxnInput, fx: { rate: 
   return r;
 }
 
+/** A transfer category makes an entry a transfer, and a transfer keeps only a transfer category. */
+export async function typeAndCategory(c: Db, type: TxnInput['type'], categoryId?: string | null) {
+  const kind = categoryId ? (await c.query('select kind from categories where id = $1', [categoryId])).rows[0]?.kind : null;
+  return kind === 'transfer' ? { type: 'transfer' as const, categoryId } : { type, categoryId: type === 'transfer' ? null : categoryId };
+}
 export async function learnMerchant(c: Db, x: Ctx, key: string, categoryId: string) {
   if (!key) return;
   await c.query(`insert into merchant_mappings (household_id, owner_id, merchant_key, category_id) values ($1,$2,$3,$4)

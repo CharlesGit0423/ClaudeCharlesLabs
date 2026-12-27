@@ -18,7 +18,7 @@ import { asReader, asSystem, asUser, type Ctx, type Db } from './db.ts';
 import { forecast, loadBaseline, outlook, project, scenarioEvents } from './forecast.ts';
 import { matchBalance } from './balance.ts';
 import { commitImport, rollbackImport, stageStatement } from './imports.ts';
-import { advancePolicy, autoResolveReminders, cancelPlan, classifierData, classify, convertToPlan, createTransaction, Currency, DateStr, learnMerchant, Money, parseQuickAdd, PayMethod, resolveFx, TxnInput, Vis } from './ledger.ts';
+import { advancePolicy, autoResolveReminders, cancelPlan, classifierData, classify, convertToPlan, createTransaction, Currency, DateStr, learnMerchant, Money, parseQuickAdd, PayMethod, resolveFx, TxnInput, typeAndCategory, Vis } from './ledger.ts';
 import { fxToSgd } from './market.ts';
 import { runRecurring } from './recurring.ts';
 import { commitments, educationPlan, emergency, runway } from './protection.ts';
@@ -167,7 +167,7 @@ async function api(app: FastifyInstance) {
 
     r.get('/categories', async (req) => asReader(req.ctx, async (c) => (await c.query('select * from categories order by kind, group_name, name')).rows));
     r.post('/categories', { preHandler: requireAdmin }, async (req) => {
-      const b = z.object({ group_name: Name, name: Name, kind: z.enum(['expense', 'income']).default('expense'), default_country: z.enum(['SG', 'MY']).default('SG'), is_fixed: z.boolean().default(false), sinking_eligible: z.boolean().default(false) }).parse(req.body);
+      const b = z.object({ group_name: Name, name: Name, kind: z.enum(['expense', 'income', 'transfer']).default('expense'), default_country: z.enum(['SG', 'MY']).default('SG'), is_fixed: z.boolean().default(false), sinking_eligible: z.boolean().default(false) }).parse(req.body);
       return asUser(req.ctx, async (c) => (await c.query('insert into categories (household_id, group_name, name, kind, default_country, is_fixed, sinking_eligible) values ($1,$2,$3,$4,$5,$6,$7) returning *', [req.ctx.householdId, b.group_name, b.name, b.kind, b.default_country, b.is_fixed, b.sinking_eligible])).rows[0]);
     });
     r.patch('/categories/:id', { preHandler: requireAdmin }, async (req) => {
@@ -208,9 +208,11 @@ async function api(app: FastifyInstance) {
       let fx = { rate: old.fx_rate_to_sgd, source: old.fx_source };
       if (b.sgdAmount !== undefined || b.fxRate !== undefined || m.currency !== old.original_currency || (m.date !== old.txn_date && old.fx_source !== 'manual')) fx = await resolveFx({ ...m, sgdAmount: b.sgdAmount, fxRate: b.fxRate });
       return asUser(req.ctx, async (c) => {
-        const type = b.type ?? old.type, pick = (k: keyof typeof b, col: string) => b[k] === undefined ? old[col] : b[k];
-        const cat = type === 'transfer' ? null : pick('categoryId', 'category_id');
+        const pick = (k: keyof typeof b, col: string) => b[k] === undefined ? old[col] : b[k];
+        // Changing only the type drops a category that no longer fits.
+        const { type, categoryId: cat } = await typeAndCategory(c, b.type ?? old.type, b.categoryId === undefined && b.type && b.type !== old.type ? null : pick('categoryId', 'category_id'));
         if (type !== 'transfer' && !cat) throw new AppError(422, 'Choose a category.');
+        if (type === 'transfer' && !pick('accountId', 'account_id')) throw new AppError(422, 'Choose the account the transfer comes from.');
         const { rows: [t] } = await c.query(`update transactions set type=$2, txn_date=$3, description=$4, original_amount=$5, original_currency=$6, fx_rate_to_sgd=$7, fx_source=$8, account_id=$9, transfer_account_id=$10, category_id=$11, property_id=$12, sinking_fund_id=$13, country=$14, visibility=$15, is_irregular=$16, status=$17, merchant_key=$18, payment_method=$19,
           bill_month = case when account_id is distinct from $9 or txn_date <> $3 then null else bill_month end, bill_confirmed = bill_confirmed and account_id is not distinct from $9 and txn_date = $3 where id=$1 returning *`,
           [id, type, m.date, pick('description', 'description'), m.amount, m.currency, fx.rate, fx.source, pick('accountId', 'account_id'), type === 'transfer' ? pick('transferAccountId', 'transfer_account_id') : null, cat, pick('propertyId', 'property_id'), pick('sinkingFundId', 'sinking_fund_id'), pick('country', 'country'), pick('visibility', 'visibility'), pick('irregular', 'is_irregular'), b.status ?? old.status, b.description ? merchantKey(b.description) : old.merchant_key, pick('paymentMethod', 'payment_method')]);

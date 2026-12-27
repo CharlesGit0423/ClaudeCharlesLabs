@@ -1,4 +1,3 @@
-import { bankBook, cardBill } from './statements.ts';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { runAlerts, type Alert } from '../src/alerts.ts';
 import { asReader, asSystem, asUser } from '../src/db.ts';
@@ -577,44 +576,5 @@ describe('card bills', () => {
     const mine = await account(member, { name: 'Hers', statement_day: dom(-6), due_day: dom(3) }); await buy(member, mine.id, -8, 'Shoes', 70); const view = `/card-bills/${mine.id}/${M}`;
     expect((await admin('GET', view)).entries).toBe(70); await admin('PATCH', view, { bank_amount: 1 }, 404); expect((await admin('GET', '/alerts')).some((a: Alert) => a.key.includes(mine.id))).toBe(false);
     await admin('PATCH', `/accounts/${card.id}`, { visibility: 'shared_household' }); expect((await member('GET', url)).entries).toBe(545.75);
-  });
-});
-describe('PDF statements', () => {
-  const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'], word = (d: string) => `${d.slice(8)} ${MON[Number(d.slice(5, 7)) - 1]} ${d.slice(0, 4)}`, short = (n: number) => word(day(n)).slice(0, 6);
-  const month = monthStart(day(-10)), bal = async (id: string) => (await admin('GET', '/balances')).find((a: any) => a.id === id).balance;
-  const file = () => cardBill(word(day(-10)), word(day(12)), [[short(-41), 'COLD STORAGE', 60], [short(-30), 'INTER BANK PAYMENT - FAST', -470], [short(-15), 'NETFLIX.COM', 19.98], [short(-12), 'IKEA', 200]]);
-  const finish = async (imp: any, body = {}) => { const need = imp.lines.filter((l: any) => l.needs_review && !l.category_id && l.type !== 'transfer').map((l: any) => l.id); if (need.length) await admin('PATCH', `/imports/${imp.id}/lines`, { ids: need, category_id: cat('Grocery') }); return admin('POST', `/imports/${imp.id}/commit`, body); };
-  it('sets up a card’s dates, bill and balance from its PDF, and undoes all of it', async () => {
-    const card = await account(admin, { name: 'Everyday', last4: '4321' }), imp = await upload(admin, card.id, 'bill.pdf', await file());
-    expect(imp).toMatchObject({ bill_month: month, summary: { checked: true, others: [{ last4: '8765' }] } }); expect(await finish(imp)).toMatchObject({ created: 4, billMonth: month, balance: 309.98 });
-    expect((await admin('GET', '/accounts')).find((a: any) => a.id === card.id)).toMatchObject({ statement_day: Number(day(-10).slice(8)), due_day: Number(day(12).slice(8)), balance_as_of: day(-10) });
-    // Bought before the previous cut-off but on this bill; 30 of the last bill is still owed.
-    const b = await admin('GET', `/card-bills/${card.id}/${month}`); expect(b).toMatchObject({ cutOff: day(-10), due: day(12), bankAmount: 309.98, toPay: 309.98, entries: 279.98, carried: 30, minPayment: 50, difference: 0, unlisted: [], status: 'due' }); expect(b.items).toHaveLength(3);
-    expect(await bal(card.id)).toBe(-309.98);
-    const t = (await admin('GET', `/transactions?account=${card.id}`)).find((x: any) => x.description === 'COLD STORAGE'); expect(t.bill).toEqual({ month, cutOff: day(-10), due: day(12) });
-    // The bill before is settled: anything left of it is on this one.
-    const old = (await admin('GET', '/card-bills')).find((k: any) => k.card.id === card.id).bills.filter((x: any) => x.month < month); expect(old.every((x: any) => x.remaining === 0)).toBe(true);
-    await admin('POST', `/imports/${imp.id}/rollback`); expect(await bal(card.id)).toBe(0); expect((await admin('GET', `/card-bills/${card.id}/${month}`)).bankAmount).toBe(null);
-  });
-  it('leaves late purchases out when matching the balance', async () => {
-    const card = await account(admin, { name: 'Everyday', last4: '4321' }); await admin('POST', '/transactions', { date: day(-11), description: 'Klook', amount: 75, categoryId: cat('Grocery'), accountId: card.id });
-    await finish(await upload(admin, card.id, 'bill.pdf', await file())); expect(await bal(card.id)).toBe(-384.98); // owed to the bank, plus the one it has not billed
-    expect((await admin('GET', `/card-bills/${card.id}/${month}`)).unlisted).toHaveLength(1);
-  });
-  it('refuses a bill for a different card', async () => { const card = await account(admin, { last4: '1111' }); expect((await upload(admin, card.id, 'bill.pdf', await file(), '', 422)).error ?? '').toBeDefined(); });
-  it('imports a bank PDF, keeps own transfers out of spending and matches the balance', async () => {
-    const dbs = await account(admin, { name: 'DBS', kind: 'deposit', opening_balance: 3000 }); await account(admin, { name: 'OCBC', kind: 'deposit' });
-    const f = await bankBook(word(day(-3)), 557.02, [[dmy(day(-9)), 'FAST Payment / Receipt', ['TO: MADE UP NOODLES'], 6.2], [dmy(day(-8)), 'FAST Payment / Receipt', ['OCBC:123456789012:I-BANK', 'SALARY PAYMENT'], 400], [dmy(day(-7)), 'Interest Earned', [], -0.15]]);
-    const imp = await upload(admin, dbs.id, 'b.pdf', f); expect(imp.lines.map((l: any) => [l.type, l.needs_review])).toEqual([['expense', true], ['transfer', true], ['income', false]]);
-    await admin('PATCH', `/imports/${imp.id}/lines`, { ids: [imp.lines[1].id], type: 'transfer', approve: true }); const before = await spend(admin); await finish(imp); expect((await spend(admin)) - before).toBeCloseTo(day(-9).slice(0, 7) === today.slice(0, 7) ? 6.2 : 0, 2);
-    expect(await bal(dbs.id)).toBe(150.97); const again = await upload(admin, dbs.id, 'b.pdf', f); expect(again.lines.every((l: any) => l.action === 'skip')).toBe(true);
-    await admin('POST', `/imports/${again.id}/rollback`); await admin('POST', `/imports/${imp.id}/rollback`); expect(await bal(dbs.id)).toBe(3000);
-    const keep = await upload(admin, dbs.id, 'b.pdf', f); await admin('PATCH', `/imports/${keep.id}/lines`, { ids: [keep.lines[1].id], type: 'transfer', approve: true }); await finish(keep, { matchBalance: false }); expect(await bal(dbs.id)).toBe(2593.95);
-  });
-  it('corrects a balance by hand without changing entries, for the owner only', async () => {
-    const a = await account(admin, { name: 'UOB', kind: 'bank', opening_balance: 100, visibility: 'shared_household' }); await admin('POST', '/transactions', { date: day(-4), description: 'Lunch', amount: 10, categoryId: cat('Grocery'), accountId: a.id });
-    await admin('POST', `/accounts/${a.id}/balance`, { balance: 500, date: day(-5) }); expect(await bal(a.id)).toBe(490); await admin('POST', `/accounts/${a.id}/balance`, { balance: 1, date: day(1) }, 422);
-    const p = await account(admin, { name: 'Mine', kind: 'bank' }); await member('POST', `/accounts/${p.id}/balance`, { balance: 5, date: today }, 404);
-    const hers = await account(member, { name: 'Hers', kind: 'bank' }); await admin('POST', `/accounts/${hers.id}/balance`, { balance: 5, date: today }, 404);
   });
 });

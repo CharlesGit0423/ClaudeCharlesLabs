@@ -17,7 +17,7 @@ export function commitments(l: Loaded) {
 export async function runway(c: Db, x: Ctx, loaded?: Loaded) {
   const l = loaded ?? await loadBaseline(c, x), { set } = l, k = commitments(l);
   const everyday = l.avg('expense', (h) => ESSENTIAL.has(h.cat) || h.is_fixed && !NICE_TO_HAVE.test(h.cat));
-  const estimate = round2(k.essentialBills + everyday), burn = set.essentialMonthly ?? estimate;
+  const estimate = round2(k.essentialBills + everyday + l.family), burn = set.essentialMonthly ?? estimate;
   const funds = round2((await c.query('select * from assets where is_liquid')).rows.reduce((a, f) => a + l.sgd(f.quantity * f.unit_price, f.currency), 0));
   const liquid = round2(l.base.cash + funds - Math.max(0, l.cardsOwed)), [low, high] = set.soleBreadwinner ? [6, 12] : [3, 6];
   const months = burn > 0 ? Math.max(0, Math.round(liquid / burn * 10) / 10) : null;

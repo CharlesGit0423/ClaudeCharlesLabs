@@ -54,7 +54,7 @@ export function Form({ fields, initial = {}, submit, onSubmit, extra }: { fields
 }
 export const Options = ({ opts }: { opts: NonNullable<Field['opts']> }) => <>{opts.map((o) => Array.isArray(o) ? <option key={o[0]} value={o[0]}>{o[1]}</option> : <optgroup key={o.group} label={o.group}>{o.items.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</optgroup>)}</>;
 /** Hidden categories are left out, except `keep`, the one a record already uses. */
-export const catOpts = (cats: any[] = [], kind?: string, keep?: string | null) => { const m = new Map<string, [string, string][]>(); for (const c of cats) if ((!kind || c.kind === kind) && (!c.archived || c.id === keep)) m.set(c.group_name, [...(m.get(c.group_name) ?? []), [c.id, c.name]]); return [...m].map(([group, items]) => ({ group, items })); };
+export const catOpts = (cats: any[] = [], /** Blank: spending and income, not transfers. */ kind?: string, keep?: string | null) => { const m = new Map<string, [string, string][]>(); for (const c of cats) if ((kind ? c.kind === kind : c.kind !== 'transfer') && (!c.archived || c.id === keep)) m.set(c.group_name, [...(m.get(c.group_name) ?? []), [c.id, c.name]]); return [...m].map(([group, items]) => ({ group, items })); };
 export const CUR: [string, string][] = [['SGD', 'SGD'], ['MYR', 'MYR'], ['USD', 'USD']];
 /** "UOB One ••8765" */
 export const acctName = (a: any) => a.last4 ? `${a.name} ••${a.last4}` : a.name;

@@ -1,5 +1,5 @@
 import type { Db } from './db.ts';
-type Row = [group: string, name: string, country: 'SG' | 'MY', cadence: string, fixed: boolean, sinking: boolean, kind?: 'income'];
+type Row = [group: string, name: string, country: 'SG' | 'MY', cadence: string, fixed: boolean, sinking: boolean, kind?: 'income' | 'transfer'];
 const ROWS: Row[] = [
   ['Kid Spending', 'School Tuition (Secondary)', 'SG', 'monthly/termly', true, true],
   ['Kid Spending', 'School Tuition (Primary)', 'SG', 'monthly/termly', true, true],
@@ -38,6 +38,11 @@ const ROWS: Row[] = [
   ['Income', 'Bonus / AWS', 'SG', 'variable', false, false, 'income'],
   ['Income', 'Rental Income', 'MY', 'monthly', false, false, 'income'],
   ['Income', 'Other Income', 'SG', 'variable', false, false, 'income'],
+  // Not spending. Every transfer category except the first is money that leaves for family.
+  ['Transfers', 'Internal Transfer', 'SG', 'variable', false, false, 'transfer'],
+  ['Family Transfers', 'To Wife', 'SG', 'variable', false, false, 'transfer'],
+  ['Family Transfers', 'To Son', 'SG', 'variable', false, false, 'transfer'],
+  ['Family Transfers', 'To Daughter', 'SG', 'variable', false, false, 'transfer'],
 ];
 export async function seedCategories(c: Db, householdId: string) {
   for (const [g, n, co, cad, fixed, sink, kind] of ROWS)

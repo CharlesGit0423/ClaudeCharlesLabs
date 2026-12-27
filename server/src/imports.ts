@@ -83,6 +83,7 @@ async function stageLines(c: Db, x: Ctx, importId: string, acct: any, lines: Lin
     return v === null ? null : t.type === 'income' || t.transfer_account_id === accountId ? -v : v;
   };
 
+  const internal = cats.find((q) => q.builtin_key === 'Internal Transfer')?.id ?? null, moves = cats.filter((q) => q.kind === 'transfer');
   let no = 0;
   for (const l of lines) {
     no++;
@@ -99,7 +100,7 @@ async function stageLines(c: Db, x: Ctx, importId: string, acct: any, lines: Lin
     else if ((isCard && l.amount < 0 && PAYMENT_IN.test(l.description) && !/REFUND|REVERSAL|CASHBACK/i.test(l.description)) || (!isCard && l.amount > 0 && CARD_BILL.test(l.description))) {
       const t = existing.find((t) => !used.has(t.id) && t.type === 'transfer' && Math.abs(diffDays(t.txn_date, l.date)) <= 5 && same(outOf(t) ?? NaN, l.amount) && !(t.account_id === accountId && t.import_fingerprint));
       if (t) merge(t, 'Card payment already recorded as a transfer', 1);
-      else Object.assign(s, { type: 'transfer', confidence: 0.95, tier: 3, reason: 'Card payment: excluded from spending', review: false });
+      else Object.assign(s, { type: 'transfer', category: internal, confidence: 0.95, tier: 3, reason: 'Card payment: excluded from spending', review: false });
     } else if (isCard && l.amount < 0 && IPP_WORD.test(l.description)) {
       Object.assign(s, { action: 'skip', reason: 'Installment conversion credit: the plan already tracks this', confidence: 0.7 });
     } else {
@@ -149,8 +150,10 @@ async function stageLines(c: Db, x: Ctx, importId: string, acct: any, lines: Lin
           };
           const cand = free.filter((t) => t.type !== 'transfer' || !isCard).map((t) => ({ t, a: amt(t), m: similar(t.merchant_key, key) }))
             .filter((q) => q.a).sort((a, b) => Number(b.m) - Number(a.m) || b.a - a.a || Number(b.t.account_id === accountId) - Number(a.t.account_id === accountId) || Math.abs(diffDays(a.t.txn_date, l.date)) - Math.abs(diffDays(b.t.txn_date, l.date)))[0];
+          const known = classify(l.description, moves, new Map([...learned].filter(([, id]) => moves.some((q) => q.id === id))));
           if (cand) merge(cand.t, cand.m ? 'Matches an entry you already have' : cand.a === 3 ? 'Same amount as an entry near this date: check it is the same purchase' : 'Close to a foreign-currency entry near this date: check it is the same purchase', cand.m ? 0.95 : 0.6);
-          else if (!isCard && MOVE.test(l.description) && own.some((b) => b.test(l.description))) Object.assign(s, { type: 'transfer', confidence: 0.6, tier: 3, reason: 'Looks like money moved between your own accounts, which is not spending or income' });
+          else if (!isCard && known.tier === 1) Object.assign(s, { type: 'transfer', category: known.categoryId, confidence: known.confidence, tier: 1, reason: 'Known transfer: not counted as spending', review: known.confidence < 0.8 });
+          else if (!isCard && MOVE.test(l.description) && own.some((b) => b.test(l.description))) Object.assign(s, { type: 'transfer', category: internal, confidence: 0.6, tier: 3, reason: 'Looks like money moved between your own accounts, which is not spending or income' });
           else {
             const income = !isCard && l.amount < 0;
             const g = classify(l.description, cats.filter((q) => q.kind === (income ? 'income' : 'expense')), learned);
@@ -187,6 +190,7 @@ export async function commitImport(x: Ctx, importId: string, useBalance = true) 
     const rows = (await c.query('select * from staging_transactions where import_id = $1 order by line_no', [importId])).rows;
     const open = rows.filter((r) => r.needs_review || (r.action === 'create' && r.type !== 'transfer' && !r.category_id));
     if (open.length) throw new AppError(422, `${open.length} line${open.length > 1 ? 's' : ''} still need${open.length > 1 ? '' : 's'} review.`);
+    const isMove = new Set((await c.query(`select id from categories where kind = 'transfer'`)).rows.map((k) => k.id));
     const count = { created: 0, merged: 0, skipped: 0 };
     for (const r of rows) {
       let txnId: string | null = null;
@@ -203,7 +207,7 @@ export async function commitImport(x: Ctx, importId: string, useBalance = true) 
         const setPrint = !t.import_fingerprint && (t.account_id === imp.account_id || !t.account_id);
         const { rows: [u] } = await c.query(
           `update transactions set status = 'posted', original_amount = $2, fx_rate_to_sgd = $3, fx_source = $4, account_id = coalesce(account_id, $5), category_id = coalesce(category_id, $6), reconciled_at = now(), import_fingerprint = coalesce(import_fingerprint, $7), payment_method = coalesce(payment_method, $8) where id = $1 returning *`,
-          [t.id, amount, rate, src, imp.account_id, t.type === 'transfer' ? null : r.category_id, setPrint ? r.fingerprint : null, methodOf(r.description, imp.kind === 'credit_card')]);
+          [t.id, amount, rate, src, imp.account_id, t.type !== 'transfer' || isMove.has(r.category_id) ? r.category_id : null, setPrint ? r.fingerprint : null, methodOf(r.description, imp.kind === 'credit_card')]);
         if (!u) throw new AppError(403, `Line ${r.line_no}: you cannot change the matching entry.`);
         await c.query('update staging_transactions set prior_state = $2 where id = $1', [r.id, prior]);
         await autoResolveReminders(c, u);
@@ -221,10 +225,10 @@ export async function commitImport(x: Ctx, importId: string, useBalance = true) 
         const { rows: [t] } = await c.query(
           `insert into transactions (household_id, owner_id, visibility, account_id, category_id, property_id, type, txn_date, description, merchant_key, country, original_amount, original_currency, fx_rate_to_sgd, fx_source, converted_sgd_amount, origin, recurring_rule_id, occurrence_date, statement_import_id, import_fingerprint, payment_method, reconciled_at)
            values ($1,$2,$3,$4,$5,(select property_id from recurring_rules where id = $16),$6,$7,$8,$9,$10,$11,$12,$13,$14,0,'import',$16,$17,$15,$18,$19,now()) returning *`,
-          [x.householdId, x.userId, imp.visibility, imp.account_id, r.type === 'transfer' ? null : r.category_id, r.type, r.txn_date, r.description, r.merchant_key, r.foreign_currency === 'MYR' || imp.currency === 'MYR' ? 'MY' : 'SG',
+          [x.householdId, x.userId, imp.visibility, imp.account_id, r.type !== 'transfer' || isMove.has(r.category_id) ? r.category_id : null, r.type, r.txn_date, r.description, r.merchant_key, r.foreign_currency === 'MYR' || imp.currency === 'MYR' ? 'MY' : 'SG',
             amount, foreign ? r.foreign_currency : imp.currency, rate, foreign ? 'manual' : 'market', importId, r.recurring_rule_id, r.occurrence_date, r.fingerprint, methodOf(r.description, imp.kind === 'credit_card')]);
         await autoResolveReminders(c, t);
-        if (r.type !== 'transfer' && r.tier !== 2) await learnMerchant(c, x, r.merchant_key, r.category_id);
+        if (r.category_id && (r.type !== 'transfer' || imp.kind !== 'credit_card' && isMove.has(r.category_id)) && r.tier !== 2) await learnMerchant(c, x, r.merchant_key, r.category_id);
         if (r.ipp_months && r.type === 'expense') await convertToPlan(c, x, t.id, r.ipp_months, r.ipp_fee);
         txnId = t.id; count.created++;
       }
