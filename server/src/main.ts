@@ -9,7 +9,11 @@ import { runReminders } from './reminders.ts';
 
 await migrate();
 const app = await buildApp();
-await app.listen({ port: config.port, host: '0.0.0.0' });
+await app.listen({ port: config.port, host: '0.0.0.0' }).catch((e) => {
+  if (e.code !== 'EADDRINUSE') throw e;
+  console.error(`\nThe app is already running in another window, or an older copy did not close (port ${config.port} is in use).\nClose the other window, or restart the computer, and start the app again.\n`);
+  process.exit(1);
+});
 console.log(`Family Wealth Copilot is running at ${config.appUrl}`);
 
 // Hourly worker. Every job is idempotent, so restarts and overlaps are harmless.

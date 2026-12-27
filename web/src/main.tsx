@@ -1,4 +1,4 @@
-import { StrictMode, useCallback, useEffect, useRef, useState } from 'react';
+import { Component, StrictMode, type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Link, Route, Switch, useLocation } from 'wouter';
 import { api, authEvents, post } from './api';
@@ -41,7 +41,15 @@ function App() {
   };
   return <Toast.Provider value={toast}>{page()}{t && <div className="toast" role="status">{t.m}{t.undo && <button onClick={() => { t.undo!(); setT(null); }}>Undo</button>}</div>}</Toast.Provider>;
 }
-createRoot(document.getElementById('root')!).render(<StrictMode><App /></StrictMode>);
+/** A page that fails shows this instead of going blank. The usual cause is an update while the old server still runs. */
+class Guard extends Component<{ children: ReactNode }, { error?: Error }> {
+  state: { error?: Error } = {};
+  static getDerivedStateFromError(error: Error) { return { error }; }
+  render() {
+    return this.state.error ? <main style={{ maxWidth: 520, margin: '15vh auto', padding: 16 }}><h1>This page could not open</h1><p>Your data is safe. If you have just updated, the old version may still be running: close every Family Wealth Copilot window, start the app again, then reload.</p><div className="chips"><button className="primary" onClick={() => location.reload()}>Reload</button><button onClick={() => { location.href = '/settings'; }}>Open Settings</button></div><p><small>Details: {this.state.error.message}</small></p></main> : this.props.children;
+  }
+}
+createRoot(document.getElementById('root')!).render(<StrictMode><Guard><App /></Guard></StrictMode>);
 
 if ('serviceWorker' in navigator && import.meta.env.PROD) navigator.serviceWorker.register('/sw.js').then(async () => {
   const reg = await navigator.serviceWorker.ready; // keep this build's files for offline start
