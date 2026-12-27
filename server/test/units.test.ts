@@ -1,3 +1,4 @@
+import { bankBook, cardBill, type Move } from './statements.ts';
 import PDFDocument from 'pdfkit';
 import { describe, expect, it } from 'vitest';
 import { compile, planByRules } from '../src/copilot.ts';
@@ -68,6 +69,26 @@ describe('statement parsing', () => {
     const r = await parseStatement(Buffer.from('Account,123\n\nTransaction Date,Details,Withdrawal,Deposit\n01/12/2026,"SALARY, ACME",,"8,000.00"\n02/12/2026,SP SERVICES,120.30,\n'), 'b.csv', { isCard: false, today: T });
     expect(r.lines).toEqual([{ date: '2026-12-01', description: 'SALARY, ACME', amount: -8000 }, { date: '2026-12-02', description: 'SP SERVICES', amount: 120.3 }]);
   });
+  const card = { isCard: true, today: '2026-12-01' }, bank = { isCard: false, today: '2026-12-01' };
+  it('reads a card bill that holds two accounts, each on its own, with its dates and totals', async () => {
+    const f = await cardBill('12 Nov 2026', '06 Dec 2026', [['12 Oct', 'CASHBACK', -10], ['01 Nov', 'INTER BANK PAYMENT - FAST', -490], ['10 Nov', 'Cold Storage Singapore SG', 1080.5]]);
+    const a = await parseStatement(f, 'a.pdf', card); expect(a.lines.map((l) => [l.date, l.description, l.amount])).toEqual([['2026-10-12', 'CASHBACK', -10], ['2026-11-01', 'INTER BANK PAYMENT - FAST', -490], ['2026-11-10', 'Cold Storage Singapore SG', 1080.5]]);
+    expect(a.summary).toMatchObject({ statementDate: '2026-11-12', dueDate: '2026-12-06', name: 'EVERYDAY CREDIT CARD', last4: '4321', opening: 500, closing: 1080.5, minPayment: 50, checked: true, others: [{ name: 'BALANCE TRANSFER A/C', last4: '8765', closing: 600, lines: 1 }] });
+    expect((await parseStatement(f, 'a.pdf', { ...card, last4: '8765' })).summary).toMatchObject({ closing: 600, checked: true });
+    await expect(parseStatement(f, 'a.pdf', { ...card, last4: '1111' })).rejects.toThrow(/••4321, ••8765/);
+  });
+  const moves: Move[] = [['06/11/2026', 'FAST Payment / Receipt', ['PAYNOW TRANSFER 1234567', 'TO: MADE UP NOODLES PTE. LTD.', 'OTHER'], 6.2], ['11/11/2026', 'FAST Payment / Receipt', ['OTHER', '20261111OCBCSGSGBRT1234567'], -3000], ['20/11/2026', 'Salary', ['EXAMPLE EMPLOYER', 'PAYMENT', '2611'], -5000], ['21/11/2026', 'FAST Payment / Receipt', ['OCBC:123456789012:I-BANK', 'TRANSFER'], 3000], ['26/11/2026', 'Payments / Collections via GIRO', ['EXAMPLE CLUB', 'S1234567D'], 9]];
+  const want = [6.2, -3000, -5000, 3000, 9];
+  it('reads a bank PDF by its running balance and names who was paid', async () => {
+    const r = await parseStatement(await bankBook('30 Nov 2026', 557.02, moves), 'b.pdf', bank);
+    expect(r.lines.map((l) => l.amount)).toEqual(want); expect(r.lines.map((l) => l.description)).toEqual(['MADE UP NOODLES PTE. LTD. · PayNow', 'From OCBC · FAST', 'EXAMPLE EMPLOYER · Salary', 'OCBC ••9012 I-BANK · FAST', 'EXAMPLE CLUB · GIRO']);
+    expect(r.summary).toMatchObject({ statementDate: '2026-11-30', last4: '6789', opening: 557.02, closing: 5541.82, checked: true });
+  });
+  it('still tells money in from out without columns, or with a balance only on some lines', async () => {
+    expect((await parseStatement(await bankBook('30 Nov 2026', 100, moves, { columns: false }), 'b.pdf', bank)).lines.map((l) => l.amount)).toEqual(want);
+    const few = await parseStatement(await bankBook('30 Nov 2026', 100, moves, { every: 5 }), 'b.pdf', bank); expect(few.lines.map((l) => l.amount)).toEqual(want); expect(few.summary.checked).toBe(true);
+  });
+  it('says so when the lines do not add up to the closing balance', async () => expect((await parseStatement(await bankBook('30 Nov 2026', 100, moves.slice(0, 2), { close: 3100 }), 'b.pdf', bank)).summary).toMatchObject({ checked: false }));
   it('masks card numbers before any AI call', () => expect(redact('CARD 4111 1111 1111 1111 LOTUS 245.00')).toBe('CARD [number] LOTUS 245.00'));
 });
 describe('installments', () => it('slices always add up, fee first', () => {

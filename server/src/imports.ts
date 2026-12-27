@@ -1,9 +1,11 @@
 import { z } from 'zod';
+import { billOfStatement, onDay } from './bills.ts';
 import { asUser, type Ctx, type Db } from './db.ts';
 import { autoResolveReminders, classifierData, classify, convertToPlan, learnMerchant, manualRate, postSlice, sliceAmount } from './ledger.ts';
 import { askJson, llmEnabled, redact } from './llm.ts';
 import { fxToSgd } from './market.ts';
-import { parseStatement, type Line } from './parse.ts';
+import { matchBalance } from './balance.ts';
+import { parseStatement, type Line, type Summary } from './parse.ts';
 import { addMonths, AppError, diffDays, keysMatch, merchantKey, monthsBetween, round2, sha256 } from './util.ts';
 
 const PAYMENT_IN = /\b(PAYMENT|THANK YOU|GIRO|AUTOPAY|INTERBANK|PAYNOW|FAST)\b/i;
@@ -11,6 +13,9 @@ const CARD_BILL = /\b(CREDIT CARD|CARD PAYMENT|CC PAYMENT|CARD BILL|CARDS? ?CENT
 const IPP_WORD = /\b(IPP|EPP|INSTAL\w*|0% ?INT\w*|MONTHLY PLAN|SMARTPAY|FLEXIPAY|EASYPAY)\b/i;
 /** How a statement line was paid, where the bank's wording says so. */
 export const methodOf = (desc: string, isCard: boolean) => isCard ? 'card' : /\bGIRO\b/i.test(desc) ? 'giro' : /\b(PAYNOW|FAST|DUITNOW|IBG|INSTANT TRANSFER|FUNDS? TRANSFER|FUND TRF|TRF)\b/i.test(desc) ? 'transfer' : /\bCHE?QUE\b/i.test(desc) ? 'cheque' : null;
+/** Used to spot money moved between the user's own banks. */
+const BANKS = [/\b(DBS|POSB)\b/i, /\bOCBC\b/i, /\bUOB\b/i, /\b(SCB|STANDARD CHARTERED)\b/i, /\bMAYBANK\b/i, /\bCIMB\b/i, /\bHSBC\b/i, /\bCITI(BANK)?\b/i, /\bTRUST\b/i, /\bGXS\b/i, /\bMARI ?BANK\b/i, /\bPUBLIC BANK\b/i, /\bRHB\b/i, /\bAM ?BANK\b/i, /\bHONG LEONG\b/i];
+const MOVE = /\b(FAST|I-BANK|TRANSFER|TRF|PAYNOW|IBG|DUITNOW)\b/i;
 const near = (a: string, b: string) => Math.abs(diffDays(a, b)) <= 3;
 const same = (a: number, b: number, tol = 0.005) => Math.abs(a - b) <= tol;
 
@@ -34,13 +39,15 @@ export async function stageStatement(x: Ctx, accountId: string, file: Buffer, na
   if (!acct) throw new AppError(404, 'Account not found.');
   const isCard = acct.kind === 'credit_card';
   if (billMonth && !(isCard && acct.statement_day && acct.due_day)) throw new AppError(422, 'Set the card’s cut-off and due days first.');
-  const { lines, parser, kind } = await parseStatement(file, name, { password, isCard, today: x.today });
+  const { lines, parser, kind, summary } = await parseStatement(file, name, { password, isCard, today: x.today, last4: acct.last4 });
+  // The bank's bill prints its own dates, so it says which bill it is.
+  if (isCard && !billMonth && summary.statementDate && summary.dueDate) billMonth = billOfStatement(acct.statement_day, summary.statementDate);
   if (!lines.length) throw new AppError(422, 'No transactions were found in this file.');
   if (lines.length > 2000) throw new AppError(422, 'This file has more than 2,000 lines. Split it into smaller periods.');
 
   const importId = await asUser(x, async (c) => {
-    const { rows: [imp] } = await c.query(`insert into statement_imports (household_id, owner_id, account_id, file_name, file_kind, file_sha256, parser, bill_month) values ($1,$2,$3,$4,$5,$6,$7,$8) returning id`,
-      [x.householdId, x.userId, accountId, name.slice(0, 200), kind, sha256(file), parser, billMonth ?? null]);
+    const { rows: [imp] } = await c.query(`insert into statement_imports (household_id, owner_id, account_id, file_name, file_kind, file_sha256, parser, bill_month, summary) values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning id`,
+      [x.householdId, x.userId, accountId, name.slice(0, 200), kind, sha256(file), parser, billMonth ?? null, summary]);
     await stageLines(c, x, imp.id, acct, lines);
     return imp.id as string;
   });
@@ -68,6 +75,7 @@ async function stageLines(c: Db, x: Ctx, importId: string, acct: any, lines: Lin
     ...(await c.query('select import_fingerprint f from transactions where account_id = $1 and import_fingerprint is not null', [accountId])).rows.map((r) => r.f),
     ...(await c.query(`select s.fingerprint f from staging_transactions s join statement_imports i on i.id = s.import_id join transactions t on t.id = s.committed_transaction_id where i.account_id = $1 and i.status = 'committed' and s.action <> 'skip'`, [accountId])).rows.map((r) => r.f),
   ]);
+  const own = (await c.query(`select name from accounts where id <> $1 and owner_id = $2 and kind <> 'credit_card' and not archived`, [accountId, x.userId])).rows.map((r) => BANKS.find((b) => b.test(r.name))).filter(Boolean) as RegExp[];
   const used = new Set<string>(), ordinals = new Map<string, number>(), usedOcc = new Set<string>();
   // In account currency, how much an existing entry took out of this account.
   const outOf = (t: any) => {
@@ -80,7 +88,7 @@ async function stageLines(c: Db, x: Ctx, importId: string, acct: any, lines: Lin
     no++;
     const key = merchantKey(l.description);
     // Identical lines on one day (two bus fares) get different ordinals, so they are not mistaken for duplicates.
-    const base = `${l.date}|${l.amount.toFixed(2)}|${l.description.toUpperCase().replace(/[^A-Z0-9]/g, '')}`;
+    const base = `${l.date}|${l.amount.toFixed(2)}|${(l.printed ?? l.description).toUpperCase().replace(/[^A-Z0-9]/g, '')}`;
     const ord = (ordinals.get(base) ?? 0) + 1; ordinals.set(base, ord);
     const fingerprint = sha256(`${base}|${ord}`);
     const s: any = { type: 'expense', category: null, tier: null, confidence: 0, action: 'create', reason: '', match: null, rule: null, occ: null, plan: null, planNo: null, review: true };
@@ -142,6 +150,7 @@ async function stageLines(c: Db, x: Ctx, importId: string, acct: any, lines: Lin
           const cand = free.filter((t) => t.type !== 'transfer' || !isCard).map((t) => ({ t, a: amt(t), m: similar(t.merchant_key, key) }))
             .filter((q) => q.a).sort((a, b) => Number(b.m) - Number(a.m) || b.a - a.a || Number(b.t.account_id === accountId) - Number(a.t.account_id === accountId) || Math.abs(diffDays(a.t.txn_date, l.date)) - Math.abs(diffDays(b.t.txn_date, l.date)))[0];
           if (cand) merge(cand.t, cand.m ? 'Matches an entry you already have' : cand.a === 3 ? 'Same amount as an entry near this date: check it is the same purchase' : 'Close to a foreign-currency entry near this date: check it is the same purchase', cand.m ? 0.95 : 0.6);
+          else if (!isCard && MOVE.test(l.description) && own.some((b) => b.test(l.description))) Object.assign(s, { type: 'transfer', confidence: 0.6, tier: 3, reason: 'Looks like money moved between your own accounts, which is not spending or income' });
           else {
             const income = !isCard && l.amount < 0;
             const g = classify(l.description, cats.filter((q) => q.kind === (income ? 'income' : 'expense')), learned);
@@ -166,14 +175,14 @@ const ON_BILL = `t.account_id = $2 and t.type <> 'transfer' and not t.is_install
   or t.import_fingerprint in (select fingerprint from staging_transactions where import_id = $1 and action = 'skip')
   or t.id in (select o.committed_transaction_id from staging_transactions s join staging_transactions o on o.fingerprint = s.fingerprint join statement_imports i on i.id = o.import_id and i.status = 'committed' and i.account_id = $2 where s.import_id = $1 and s.action = 'skip'))`;
 
-export async function commitImport(x: Ctx, importId: string) {
+export async function commitImport(x: Ctx, importId: string, useBalance = true) {
   const pre = await asUser(x, async (c) => (await c.query(`select s.txn_date, a.currency from staging_transactions s join statement_imports i on i.id = s.import_id join accounts a on a.id = i.account_id where i.id = $1`, [importId])).rows);
   if (!pre.length) throw new AppError(404, 'Import not found.');
   const rates = new Map<string, number>();
   for (const r of pre) if (!rates.has(r.txn_date)) rates.set(r.txn_date, (await fxToSgd(r.currency, r.txn_date)).rate);
 
   return asUser(x, async (c) => {
-    const { rows: [imp] } = await c.query(`select i.*, a.currency, a.visibility, a.kind from statement_imports i join accounts a on a.id = i.account_id where i.id = $1 for update of i`, [importId]);
+    const { rows: [imp] } = await c.query(`select i.*, a.currency, a.visibility, a.kind, a.statement_day, a.due_day, a.owner_id as account_owner from statement_imports i join accounts a on a.id = i.account_id where i.id = $1 for update of i`, [importId]);
     if (imp.status !== 'staged') throw new AppError(409, 'This statement was already processed.');
     const rows = (await c.query('select * from staging_transactions where import_id = $1 order by line_no', [importId])).rows;
     const open = rows.filter((r) => r.needs_review || (r.action === 'create' && r.type !== 'transfer' && !r.category_id));
@@ -223,9 +232,26 @@ export async function commitImport(x: Ctx, importId: string) {
     }
     // Everything on the bank's bill belongs to that bill, whatever its date.
     if (imp.bill_month) await c.query(`update transactions t set bill_month = $3, bill_confirmed = true where ${ON_BILL}`, [importId, imp.account_id, imp.bill_month]);
-    await c.query(`update statement_imports set status = 'committed', committed_at = now() where id = $1`, [importId]);
-    return count;
+    const s = imp.summary as Summary, undo: Undo = {}, date = s.statementDate;
+    if (imp.bill_month && date && s.dueDate) undo.bill = await saveBankBill(c, imp, s, rows);
+    if (useBalance && date && typeof s.closing === 'number' && s.checked && imp.account_owner === x.userId) undo.balance = await matchBalance(c, imp.account_id, date, imp.kind === 'credit_card' ? -s.closing : s.closing, imp.bill_month ? undo.bill?.since : undefined);
+    await c.query(`update statement_imports set status = 'committed', committed_at = now(), summary = summary || jsonb_build_object('undo', $2::jsonb) where id = $1`, [importId, undo]);
+    return { ...count, accountId: imp.account_id, billMonth: imp.bill_month, balance: undo.balance ? s.closing : null };
   });
+}
+
+type Undo = { bill?: { month: string; prior: any; since: string }; balance?: { by: number; asOf: string | null } };
+/** The bank's bill sets its own dates and total, and the card's usual days if there are none yet. */
+async function saveBankBill(c: Db, imp: any, s: Summary, rows: any[]): Promise<Undo['bill']> {
+  const date = s.statementDate!, due = s.dueDate!, dom = (d: string) => Number(d.slice(8)), month = imp.bill_month, day = imp.statement_day ?? dom(date), dueDay = imp.due_day ?? dom(due);
+  if (!imp.statement_day || !imp.due_day) await c.query('update accounts set statement_day = $2, due_day = $3 where id = $1', [imp.account_id, day, dueDay]);
+  const { rows: [prior] } = await c.query('select cut_off, due_date, bank_amount, carried, min_payment from card_bills where account_id = $1 and month = $2', [imp.account_id, month]);
+  const { rows: [before] } = await c.query('select cut_off from card_bills where account_id = $1 and month = $2', [imp.account_id, addMonths(month, -1)]);
+  const same = onDay(date, dueDay), usualDue = same > date ? same : onDay(addMonths(date, 1), dueDay);
+  const carried = typeof s.opening === 'number' ? round2(s.opening + rows.filter((r) => r.type === 'transfer').reduce((a, r) => a + r.amount, 0)) : null;
+  await c.query(`insert into card_bills (account_id, month, cut_off, due_date, bank_amount, carried, min_payment) values ($1,$2,$3,$4,$5,$6,$7) on conflict (account_id, month) do update set cut_off = excluded.cut_off, due_date = excluded.due_date, bank_amount = excluded.bank_amount, carried = excluded.carried, min_payment = excluded.min_payment, updated_at = now()`,
+    [imp.account_id, month, onDay(month, day) === date ? null : date, usualDue === due ? null : due, s.closing ?? null, carried, s.minPayment ?? null]);
+  return { month, prior: prior ?? null, since: before?.cut_off ?? onDay(addMonths(month, -1), day) };
 }
 
 export async function rollbackImport(x: Ctx, importId: string) {
@@ -255,6 +281,12 @@ export async function rollbackImport(x: Ctx, importId: string) {
       }
       await c.query(`select set_config('app.fx_restore', '', true)`);
     }
+    const undo = (imp.summary.undo ?? {}) as Undo;
+    if (undo.bill) {
+      await c.query('delete from card_bills where account_id = $1 and month = $2', [imp.account_id, undo.bill.month]); const p = undo.bill.prior;
+      if (p) await c.query('insert into card_bills (account_id, month, cut_off, due_date, bank_amount, carried, min_payment) values ($1,$2,$3,$4,$5,$6,$7)', [imp.account_id, undo.bill.month, p.cut_off, p.due_date, p.bank_amount, p.carried, p.min_payment]);
+    }
+    if (undo.balance) await c.query('update accounts set opening_balance = opening_balance - $2, balance_as_of = $3 where id = $1', [imp.account_id, undo.balance.by, undo.balance.asOf]);
     await c.query(`update statement_imports set status = 'rolled_back', rolled_back_at = now() where id = $1`, [importId]);
     return { ok: true };
   });

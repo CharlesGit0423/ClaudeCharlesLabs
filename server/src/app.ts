@@ -9,13 +9,14 @@ import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { currentAlerts, dismissed } from './alerts.ts';
 import authRoutes, { requireAdmin, requireUnlocked } from './auth.ts';
-import { billDetail, cardBills, moveToBill, saveBill } from './bills.ts';
+import { billDetail, cardBills, moveToBill, saveBill, withBills } from './bills.ts';
 import { config } from './config.ts';
 import { ask } from './copilot.ts';
 import { dashboard, fundReadiness, saveSnapshot } from './dashboard.ts';
 import { compareRefinance, evaluatePersonalLoan, prepay, type CurrentLoan } from './decisions.ts';
 import { asReader, asSystem, asUser, type Ctx, type Db } from './db.ts';
 import { forecast, loadBaseline, outlook, project, scenarioEvents } from './forecast.ts';
+import { matchBalance } from './balance.ts';
 import { commitImport, rollbackImport, stageStatement } from './imports.ts';
 import { advancePolicy, autoResolveReminders, cancelPlan, classifierData, classify, convertToPlan, createTransaction, Currency, DateStr, learnMerchant, Money, parseQuickAdd, PayMethod, resolveFx, TxnInput, Vis } from './ledger.ts';
 import { fxToSgd } from './market.ts';
@@ -179,16 +180,21 @@ async function api(app: FastifyInstance) {
       if (!x.rowCount) throw new AppError(404, 'Category not found.');
       return { ok: true };
     }));
+    /** Correct an account to what the bank shows. For a card, give what is owed as a negative number. */
+    r.post('/accounts/:id/balance', async (req) => {
+      const b = z.object({ balance: Money, date: DateStr }).parse(req.body), { id } = Params.parse(req.params); if (b.date > req.ctx.today) throw new AppError(422, 'Choose today or an earlier date.');
+      return asUser(req.ctx, async (c) => { await matchBalance(c, id, b.date, b.balance); return (await c.query('select * from accounts where id = $1', [id])).rows[0]; });
+    });
     r.get('/balances', async (req) => asReader(req.ctx, async (c) => (await c.query('select * from v_account_balances order by kind, name')).rows));
 
     // ── Transactions ──
     r.get('/transactions', async (req) => {
       const q = z.object({ status: z.enum(['posted', 'pending_review']).optional(), month: DateStr.optional(), q: z.string().max(100).optional(), account: Id.optional(), offset: z.coerce.number().int().min(0).default(0) }).parse(req.query);
-      return asReader(req.ctx, async (c) => (await c.query(
+      return asReader(req.ctx, async (c) => withBills(c, (await c.query(
         `select t.*, k.name as category, k.group_name, a.name || coalesce(' ••' || a.last4, '') as account, b.name || coalesce(' ••' || b.last4, '') as transfer_account, u.display_name as owner, p.months as plan_months
          from transactions t left join categories k on k.id = t.category_id left join accounts a on a.id = t.account_id left join accounts b on b.id = t.transfer_account_id join users u on u.id = t.owner_id left join installment_plans p on p.id = t.installment_plan_id
          where ($1::text is null or t.status = $1) and ($2::date is null or date_trunc('month', t.txn_date) = date_trunc('month', $2::date)) and ($3::text is null or strpos(lower(t.description), lower($3)) > 0) and ($4::uuid is null or t.account_id = $4 or t.transfer_account_id = $4)
-         order by t.status, t.txn_date desc, t.created_at desc limit 200 offset $5`, [q.status ?? null, q.month ?? null, q.q || null, q.account ?? null, q.offset])).rows);
+         order by t.status, t.txn_date desc, t.created_at desc limit 200 offset $5`, [q.status ?? null, q.month ?? null, q.q || null, q.account ?? null, q.offset])).rows as any[]));
     });
     r.post('/transactions', async (req) => { const b = TxnInput.parse(req.body), fx = await resolveFx(b); return asUser(req.ctx, (c) => createTransaction(c, req.ctx, b, fx)); });
     r.patch('/transactions/:id', async (req) => {
@@ -256,7 +262,7 @@ async function api(app: FastifyInstance) {
     });
     r.get('/imports', async (req) => asReader(req.ctx, async (c) => (await c.query(`select i.*, a.name || coalesce(' ••' || a.last4, '') as account, (select count(*)::int from staging_transactions s where s.import_id = i.id) as lines from statement_imports i join accounts a on a.id = i.account_id order by i.created_at desc limit 50`)).rows));
     r.get('/imports/:id', async (req) => asReader(req.ctx, async (c) => {
-      const { id } = Params.parse(req.params), { rows: [i] } = await c.query('select i.*, a.name as account, a.currency from statement_imports i join accounts a on a.id = i.account_id where i.id = $1', [id]);
+      const { id } = Params.parse(req.params), { rows: [i] } = await c.query('select i.*, a.name as account, a.currency, a.kind as account_kind, a.visibility as account_visibility from statement_imports i join accounts a on a.id = i.account_id where i.id = $1', [id]);
       if (!i) throw new AppError(404, 'Import not found.');
       const lines = (await c.query(`select s.*, t.description as match_description, t.txn_date as match_date, t.converted_sgd_amount as match_sgd from staging_transactions s left join transactions t on t.id = s.match_transaction_id where s.import_id = $1 order by s.line_no`, [id])).rows;
       return { ...i, lines };
@@ -276,7 +282,7 @@ async function api(app: FastifyInstance) {
         return { updated: x.rowCount };
       });
     });
-    r.post('/imports/:id/commit', async (req) => commitImport(req.ctx, Params.parse(req.params).id));
+    r.post('/imports/:id/commit', async (req) => commitImport(req.ctx, Params.parse(req.params).id, z.object({ matchBalance: z.boolean().default(true) }).parse(req.body ?? {}).matchBalance));
     r.post('/imports/:id/rollback', async (req) => rollbackImport(req.ctx, Params.parse(req.params).id));
 
     // ── Card bills ──

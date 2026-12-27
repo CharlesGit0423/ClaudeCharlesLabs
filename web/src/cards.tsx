@@ -3,11 +3,19 @@ import { Link, useSearch } from 'wouter';
 import { money, monthName, nice, patch, post, useData } from './api';
 import { acctName, Dialog, Empty, Err, Form, Section, Tag, useAccess, useMe, useToast, type Field } from './ui';
 
-const STATUS = { open: ['plain', 'Still open'], due: ['warn', 'To pay'], late: ['bad', 'No payment recorded'], paid: ['good', 'Paid'], none: ['plain', 'Nothing to pay'] } as const;
+const STATUS = { open: ['plain', 'Still open'], due: ['warn', 'To pay'], late: ['bad', 'No payment recorded'], paid: ['good', 'Paid'], none: ['plain', 'Nothing to pay'], rolled: ['plain', 'Rest is on the next bill'] } as const;
 const Status = ({ b }: { b: any }) => { const [s, l] = STATUS[b.status as 'open']; return <Tag s={s}>{b.status === 'due' && b.daysToDue <= 7 ? `Due ${b.daysToDue === 0 ? 'today' : b.daysToDue === 1 ? 'tomorrow' : `in ${b.daysToDue} days`}` : l}</Tag>; };
 const DAYS: Field[] = [{ k: 'statement_day', label: 'Cut-off day of the month', type: 'number', hint: 'Printed on your bill as the statement date. Use 31 for the last day.', attrs: { min: 1, max: 31, step: 1 } }, { k: 'due_day', label: 'Payment due day', type: 'number', hint: 'The first one after the cut-off is used.', attrs: { min: 1, max: 31, step: 1 } }];
 const href = (card: string, month: string) => `/cards?card=${card}&month=${month}`;
 
+const owing = (cards: any[]) => cards.flatMap((k) => k.bills.filter((b: any) => ['due', 'late'].includes(b.status) && b.daysToDue >= -31).map((b: any) => ({ ...b, card: k.card }))).sort((a, b) => a.due < b.due ? -1 : 1);
+const sum = (list: any[]) => ['SGD', 'MYR', 'USD'].map((c) => [c, list.filter((b) => b.card.currency === c).reduce((a, b) => a + b.remaining, 0)] as const).filter(([, n]) => n > 0).map(([c, n]) => money(n, c)).join(' + ');
+const DueRow = ({ b, tag }: { b: any; tag?: any }) => <Link className="row" href={href(b.card.id, b.month)}><div className="t">{acctName(b.card)} <Status b={b} /> {tag}<small>Pay by {nice(b.due, true)}{b.bankAmount === null ? ' · worked out from your entries' : ' · from the bank’s bill'}</small></div><div className="n">{money(b.remaining, b.card.currency)}{b.paid > 0 && <small>{money(b.paid, b.card.currency)} paid</small>}</div></Link>;
+/** Home page: only the user's own and shared cards, and only when something is due. */
+export function CardsDue() {
+  const { data } = useData('/card-bills'), { mine } = useAccess(), due = owing((data ?? []).filter((k: any) => mine(k.card) || k.card.visibility === 'shared_household'));
+  return due.length ? <Section title="Card bills to pay" note={`${sum(due)} in total`} action={<Link href="/cards">All card bills</Link>}><div className="rows">{due.map((b) => <DueRow key={b.card.id + b.month} b={b} />)}</div></Section> : null;
+}
 export function CardBills() {
   const q = new URLSearchParams(useSearch()), card = q.get('card'), month = q.get('month');
   return card && month ? <BillPage key={card + month} card={card} month={month} /> : <BillList />;
@@ -16,12 +24,12 @@ function BillList() {
   const d = useData('/card-bills'), accounts = useData('/accounts'), { mine, tag } = useAccess(), [edit, setEdit] = useState<any>(null), toast = useToast();
   const cards = accounts.data?.filter((a: any) => a.kind === 'credit_card' && !a.archived), todo = cards?.filter((a: any) => !(a.statement_day && a.due_day) && mine(a));
   if (!d.data || !cards) return <><h1>Card bills</h1><Err>{d.error}</Err><p className="muted">Loading…</p></>;
-  const due = d.data.flatMap((k: any) => k.bills.filter((b: any) => ['due', 'late'].includes(b.status) && b.daysToDue >= -31).map((b: any) => ({ ...b, card: k.card }))).sort((a: any, b: any) => a.due < b.due ? -1 : 1);
+  const due = owing(d.data);
   const row = (k: any, b: any) => <Link className="row" key={b.month} href={href(k.card.id, b.month)}><div className="t">{b.status === 'open' ? b.month > k.open ? 'Next bill' : 'Current bill' : `${monthName(b.month, true)} bill`} <Status b={b} /><small>Cut-off {nice(b.cutOff)} · pay by {nice(b.due, true)}{b.drafts > 0 && ` · ${b.drafts} to confirm`}</small></div><div className="n">{money(b.status === 'due' || b.status === 'late' ? b.remaining : b.toPay, k.card.currency)}{b.status === 'open' && <small>so far</small>}</div></Link>;
   return <><h1>Card bills</h1>
     {!cards.length && <Section title="Start here"><Empty title="No credit cards yet"><Link href="/settings">Add a card under Settings</Link></Empty></Section>}
-    {d.data.length > 0 && <Section title="To pay" note="Bills already cut, soonest first.">{due.length ? <div className="rows">{due.map((b: any) => <Link className="row" key={b.card.id + b.month} href={href(b.card.id, b.month)}><div className="t">{acctName(b.card)} <Status b={b} /> {tag(b.card)}<small>Pay by {nice(b.due, true)}{b.bankAmount === null && ' · not checked against the bank yet'}</small></div><div className="n">{money(b.remaining, b.card.currency)}{b.paid > 0 && <small>{money(b.paid, b.card.currency)} paid</small>}</div></Link>)}</div> : <Empty title="Nothing to pay right now" />}</Section>}
-    {todo.length > 0 && <Section title="Set the dates for these cards" note="Needed to work out each bill."><div className="rows">{todo.map((a: any) => <div className="row" key={a.id}><div className="t">{acctName(a)}</div><div className="n"><button onClick={() => setEdit(a)}>Set dates</button></div></div>)}</div></Section>}
+    {d.data.length > 0 && <Section title="To pay" note="Bills already cut, soonest first. Tap one to see its transactions." action={<Link href="/import">Import a bill</Link>}>{due.length ? <><p className="big">{sum(due)}</p><div className="rows">{due.map((b: any) => <DueRow key={b.card.id + b.month} b={b} tag={tag(b.card)} />)}</div></> : <Empty title="Nothing to pay right now" />}</Section>}
+    {todo.length > 0 && <Section title="Set the dates for these cards" note="Import the card’s latest PDF bill and they fill in by themselves, or type them in."><div className="rows">{todo.map((a: any) => <div className="row" key={a.id}><div className="t">{acctName(a)}</div><div className="n"><button onClick={() => setEdit(a)}>Set dates</button></div></div>)}</div></Section>}
     {d.data.map((k: any) => { const list = [...k.bills].reverse(), now = list.filter((b) => b.month >= k.open), past = list.filter((b) => b.month < k.open); return <Section key={k.card.id} title={acctName(k.card)} note={`Usual cut-off day ${k.card.statement_day}, due day ${k.card.due_day}.`} action={mine(k.card) && <button onClick={() => setEdit(k.card)}>Usual dates</button>}><div className="rows">{[...now, ...past.slice(0, 2)].map((b) => row(k, b))}</div>{past.length > 2 && <details><summary>Earlier bills</summary><div className="rows">{past.slice(2).map((b) => row(k, b))}</div></details>}</Section>; })}
     {edit && <Dialog title={acctName(edit)} onClose={() => setEdit(null)}><Form submit="Save" initial={edit} fields={DAYS} onSubmit={async (v) => { await patch(`/accounts/${edit.id}`, v); setEdit(null); toast('Saved'); d.reload(); accounts.reload(); }} /><p className="muted">This applies to every month. To change one month only, open that bill.</p></Dialog>}</>;
 }
@@ -38,7 +46,7 @@ function BillPage({ card, month }: { card: string; month: string }) {
   return <><p><Link href="/cards">All card bills</Link></p><div className="head"><h1>{acctName(b.card)}</h1><div><Link href={href(card, step(-1))}>Previous</Link> · <Link href={href(card, next)}>Next</Link></div></div>
     <Section title={`${monthName(month, true)} bill`} note={`Cut-off ${nice(b.cutOff, true)}. Pay by ${nice(b.due, true)}.`} action={<Status b={b} />}>
       <p className="big">{$(closed ? b.remaining : b.toPay)}</p><p className="muted">{closed ? b.paid > 0 ? `left to pay, after ${$(b.paid)} paid` : 'to pay' : 'so far, before the cut-off'}{tag(b.card)}</p>
-      {b.bankAmount !== null && <dl className="kv"><dt>Bank’s bill</dt><dd>{$(b.bankAmount)}</dd><dt>Your entries</dt><dd>{$(b.entries)}</dd><dt>Difference</dt><dd>{b.difference === 0 ? 'None' : $(b.difference)}</dd></dl>}
+      {b.bankAmount !== null && <dl className="kv"><dt>Bank’s bill</dt><dd>{$(b.bankAmount)}</dd><dt>Your entries</dt><dd>{$(b.entries)}</dd>{b.carried !== 0 && <><dt>{b.carried > 0 ? 'Left from the previous bill' : 'Overpaid on the previous bill'}</dt><dd>{$(b.carried)}</dd></>}<dt>Difference</dt><dd>{b.difference === 0 ? 'None' : $(b.difference)}</dd>{b.minPayment !== null && <><dt>Minimum payment</dt><dd>{$(b.minPayment)}</dd></>}</dl>}
       {can && <div className="chips">{closed && b.remaining > 0 && <button className="primary" onClick={() => setDlg('pay')}>Record payment</button>}{closed && <button onClick={() => setDlg('bank')}>{b.bankAmount === null ? 'Enter the bank’s amount' : 'Change bank’s amount'}</button>}<button onClick={() => setDlg('dates')}>Change this month’s dates</button>{closed && <Link href={`/import?card=${card}&month=${month}`}>Import the bank’s bill</Link>}</div>}
     </Section>
     {b.bankAmount !== null && b.difference === 0 && <p role="status"><Tag s="good">Matches</Tag> Your entries agree with the bank’s bill.</p>}
