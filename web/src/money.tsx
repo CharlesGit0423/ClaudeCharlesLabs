@@ -59,7 +59,7 @@ export function Home() {
           <div className="stat"><span>Sinking funds</span><b>{pct(d.sinkingReadiness)}</b><small>ready</small></div></div></section>
       <div className="grid2"><Section title={d.isNow ? 'Three things to do' : 'Suggested actions'}><ul className="actions">{d.actions.map((a: any) => <li key={a.title}><Link href={a.link}><b>{a.title}</b><small>{a.detail}</small></Link></li>)}</ul></Section>
         <Section title="Income and spending"><TrendChart data={d.trend} /></Section></div>
-      {d.family.items.length > 0 && <Section title="Money to family" note="Not counted as spending. It does lower your account balances and forecast."><div className="rows">{d.family.items.map((f: any) => <div className="row" key={f.name}><div className="t">{f.name}</div><div className="n">{money(f.now)}</div></div>)}{d.family.items.length > 1 && <div className="row"><div className="t"><b>Total</b></div><div className="n"><b>{money(d.family.total)}</b></div></div>}</div></Section>}
+      {d.family?.items.length > 0 && <Section title="Money to family" note="Not counted as spending. It does lower your account balances and forecast."><div className="rows">{d.family.items.map((f: any) => <div className="row" key={f.name}><div className="t">{f.name}</div><div className="n">{money(f.now)}</div></div>)}{d.family.items.length > 1 && <div className="row"><div className="t"><b>Total</b></div><div className="n"><b>{money(d.family.total)}</b></div></div>}</div></Section>}
       <Section title="Spending by category">{d.categories.length ? <CategoryBars data={d.categories.slice(0, 12)} /> : <Empty title="No spending this month" />}</Section></>}
   </>;
 }
