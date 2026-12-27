@@ -3,7 +3,7 @@ import { addDays, addMonths, AppError, daysInMonth, diffDays, monthStart, round2
 
 export type BillDates = { cut_off: string | null; due_date: string | null };
 export type Schedule = { statement_day: number; due_day: number; set: Map<string, BillDates> };
-const onDay = (month: string, day: number) => addDays(monthStart(month), Math.min(day, daysInMonth(month)) - 1);
+export const onDay = (month: string, day: number) => addDays(monthStart(month), Math.min(day, daysInMonth(month)) - 1);
 
 export const cutOff = (s: Schedule, month: string) => s.set.get(month)?.cut_off ?? onDay(month, s.statement_day);
 /** The first due day after the cut-off, unless this month has its own date. */
@@ -33,7 +33,7 @@ export function likelyLate<T extends { amount: number; date: string }>(items: T[
 }
 
 export type BillItem = { id: string; date: string; description: string; amount: number; category: string | null; foreign: { amount: number; currency: string } | null; draft: boolean; confirmed: boolean; carried: boolean; near: boolean };
-export type Bill = { month: string; cutOff: string; due: string; usualDates: boolean; entries: number; bankAmount: number | null; toPay: number; paid: number; remaining: number; status: 'open' | 'due' | 'late' | 'paid' | 'none'; daysToDue: number; items: BillItem[]; payments: { id: string; date: string; description: string; amount: number }[] };
+export type Bill = { month: string; cutOff: string; due: string; usualDates: boolean; entries: number; bankAmount: number | null; /** left of the previous bill, included in the bank's amount */ carried: number; minPayment: number | null; toPay: number; paid: number; remaining: number; status: 'open' | 'due' | 'late' | 'paid' | 'none' | 'rolled'; daysToDue: number; items: BillItem[]; payments: { id: string; date: string; description: string; amount: number }[] };
 export type Card = { id: string; name: string; last4: string | null; currency: string; owner_id: string; visibility: string; statement_day: number; due_day: number };
 const LATE_WINDOW = 10, HISTORY = 6;
 
@@ -63,9 +63,9 @@ export async function cardBills(c: Db, x: Ctx, only?: { accountId: string; month
     for (let m = first; m <= addMonths(open, 1); m = addMonths(m, 1)) {
       const its = items.get(m) ?? [], ps = pays.get(m) ?? [], row = saved.find((r) => r.month === m), bank = row?.bank_amount ?? null;
       if (!its.length && !ps.length && bank === null && m !== open && m !== only?.month) continue;
-      const cut = cutOff(schedule, m), due = dueDate(schedule, m), entries = round2(its.reduce((a, i) => a + (i.draft ? 0 : i.amount), 0)), toPay = Math.max(0, bank ?? entries), paid = round2(ps.reduce((a, p) => a + p.amount, 0)), remaining = Math.max(0, round2(toPay - paid));
-      bills.push({ month: m, cutOff: cut, due, usualDates: !row?.cut_off && !row?.due_date, entries, bankAmount: bank, toPay, paid, remaining, daysToDue: diffDays(due, x.today), items: its, payments: ps,
-        status: cut >= x.today ? 'open' : toPay === 0 ? 'none' : remaining === 0 ? 'paid' : due < x.today ? 'late' : 'due' });
+      const cut = cutOff(schedule, m), due = dueDate(schedule, m), later = saved.some((r) => r.month > m && r.carried !== null), entries = round2(its.reduce((a, i) => a + (i.draft ? 0 : i.amount), 0)), toPay = Math.max(0, bank ?? entries), paid = round2(ps.reduce((a, p) => a + p.amount, 0)), left = Math.max(0, round2(toPay - paid)), remaining = later ? 0 : left; // a later bank bill already includes anything left
+      bills.push({ month: m, cutOff: cut, due, usualDates: !row?.cut_off && !row?.due_date, entries, bankAmount: bank, carried: bank === null ? 0 : row?.carried ?? 0, minPayment: bank === null ? null : row?.min_payment ?? null, toPay, paid, remaining, daysToDue: diffDays(due, x.today), items: its, payments: ps,
+        status: cut >= x.today ? 'open' : toPay === 0 ? 'none' : left > 0 && later ? 'rolled' : left === 0 ? 'paid' : due < x.today ? 'late' : 'due' });
     }
     out.push({ card, schedule, open, bills });
   }
@@ -76,7 +76,7 @@ export async function billDetail(c: Db, x: Ctx, accountId: string, month: string
   const [r] = await cardBills(c, x, { accountId, month }), bill = r?.bills.find((b) => b.month === month);
   if (!r) throw new AppError(404, 'Set the card’s cut-off and due days first.');
   if (!bill) throw new AppError(404, 'There is no bill for this month yet.');
-  const diff = bill.bankAmount === null ? 0 : round2(bill.entries - bill.bankAmount);
+  const diff = bill.bankAmount === null ? 0 : round2(bill.entries + bill.carried - bill.bankAmount);
   const recent = bill.items.filter((i) => !i.draft && !i.confirmed && i.date > addDays(bill.cutOff, -LATE_WINDOW) && i.date <= bill.cutOff);
   // Too much here: something settled late. Too little: something moved to the next bill was on this one after all.
   const next = r.bills.find((b) => b.month === addMonths(month, 1))?.items.filter((i) => i.carried && !i.draft && !i.confirmed && billFor(r.schedule, i.date) <= month) ?? [];
@@ -107,4 +107,19 @@ export async function moveToBill(c: Db, x: Ctx, accountId: string, ids: string[]
     await c.query('update transactions set bill_month = $2, bill_confirmed = false where id = $1', [t.id, month === natural ? null : month]);
   }
   return { moved: rows.length };
+}
+
+/** The bill a statement printed on this date is for: the month whose usual cut-off is nearest. */
+export function billOfStatement(statementDay: number | null, date: string) {
+  const m = monthStart(date); if (!statementDay) return m;
+  return [m, addMonths(m, 1), addMonths(m, -1)].sort((a, b) => Math.abs(diffDays(onDay(a, statementDay), date)) - Math.abs(diffDays(onDay(b, statementDay), date)))[0];
+}
+
+/** Which bill each card purchase in a list falls on, and when that bill is due. */
+export async function withBills<T extends { account_id: string | null; txn_date: string; bill_month: string | null; type: string; is_installment_parent: boolean }>(c: Db, rows: T[]) {
+  const cards = (await c.query(`select id, statement_day, due_day from accounts where kind = 'credit_card' and statement_day is not null and due_day is not null and id = any($1)`, [[...new Set(rows.map((t) => t.account_id).filter(Boolean))]])).rows;
+  if (!cards.length) return rows;
+  const saved = (await c.query('select account_id, month, cut_off, due_date from card_bills where account_id = any($1)', [cards.map((k) => k.id)])).rows;
+  const by = new Map<string, Schedule>(cards.map((k) => [k.id, { ...k, set: new Map(saved.filter((r) => r.account_id === k.id).map((r) => [r.month, r])) }]));
+  return rows.map((t) => { const s = t.type !== 'transfer' && !t.is_installment_parent && by.get(t.account_id!); if (!s) return t; const month = t.bill_month ?? billFor(s, t.txn_date); return { ...t, bill: { month, cutOff: cutOff(s, month), due: dueDate(s, month) } }; });
 }

@@ -9,15 +9,16 @@ import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { currentAlerts, dismissed } from './alerts.ts';
 import authRoutes, { requireAdmin, requireUnlocked } from './auth.ts';
-import { billDetail, cardBills, moveToBill, saveBill } from './bills.ts';
+import { billDetail, cardBills, moveToBill, saveBill, withBills } from './bills.ts';
 import { config } from './config.ts';
 import { ask } from './copilot.ts';
 import { dashboard, fundReadiness, saveSnapshot } from './dashboard.ts';
 import { compareRefinance, evaluatePersonalLoan, prepay, type CurrentLoan } from './decisions.ts';
 import { asReader, asSystem, asUser, type Ctx, type Db } from './db.ts';
 import { forecast, loadBaseline, outlook, project, scenarioEvents } from './forecast.ts';
+import { matchBalance } from './balance.ts';
 import { commitImport, rollbackImport, stageStatement } from './imports.ts';
-import { advancePolicy, autoResolveReminders, cancelPlan, classifierData, classify, convertToPlan, createTransaction, Currency, DateStr, learnMerchant, Money, parseQuickAdd, PayMethod, resolveFx, TxnInput, Vis } from './ledger.ts';
+import { advancePolicy, autoResolveReminders, cancelPlan, classifierData, classify, convertToPlan, createTransaction, Currency, DateStr, learnMerchant, Money, parseQuickAdd, PayMethod, resolveFx, TxnInput, typeAndCategory, Vis } from './ledger.ts';
 import { fxToSgd } from './market.ts';
 import { runRecurring } from './recurring.ts';
 import { commitments, educationPlan, emergency, runway } from './protection.ts';
@@ -166,7 +167,7 @@ async function api(app: FastifyInstance) {
 
     r.get('/categories', async (req) => asReader(req.ctx, async (c) => (await c.query('select * from categories order by kind, group_name, name')).rows));
     r.post('/categories', { preHandler: requireAdmin }, async (req) => {
-      const b = z.object({ group_name: Name, name: Name, kind: z.enum(['expense', 'income']).default('expense'), default_country: z.enum(['SG', 'MY']).default('SG'), is_fixed: z.boolean().default(false), sinking_eligible: z.boolean().default(false) }).parse(req.body);
+      const b = z.object({ group_name: Name, name: Name, kind: z.enum(['expense', 'income', 'transfer']).default('expense'), default_country: z.enum(['SG', 'MY']).default('SG'), is_fixed: z.boolean().default(false), sinking_eligible: z.boolean().default(false) }).parse(req.body);
       return asUser(req.ctx, async (c) => (await c.query('insert into categories (household_id, group_name, name, kind, default_country, is_fixed, sinking_eligible) values ($1,$2,$3,$4,$5,$6,$7) returning *', [req.ctx.householdId, b.group_name, b.name, b.kind, b.default_country, b.is_fixed, b.sinking_eligible])).rows[0]);
     });
     r.patch('/categories/:id', { preHandler: requireAdmin }, async (req) => {
@@ -179,16 +180,21 @@ async function api(app: FastifyInstance) {
       if (!x.rowCount) throw new AppError(404, 'Category not found.');
       return { ok: true };
     }));
+    /** Correct an account to what the bank shows. For a card, give what is owed as a negative number. */
+    r.post('/accounts/:id/balance', async (req) => {
+      const b = z.object({ balance: Money, date: DateStr }).parse(req.body), { id } = Params.parse(req.params); if (b.date > req.ctx.today) throw new AppError(422, 'Choose today or an earlier date.');
+      return asUser(req.ctx, async (c) => { await matchBalance(c, id, b.date, b.balance); return (await c.query('select * from accounts where id = $1', [id])).rows[0]; });
+    });
     r.get('/balances', async (req) => asReader(req.ctx, async (c) => (await c.query('select * from v_account_balances order by kind, name')).rows));
 
     // ── Transactions ──
     r.get('/transactions', async (req) => {
       const q = z.object({ status: z.enum(['posted', 'pending_review']).optional(), month: DateStr.optional(), q: z.string().max(100).optional(), account: Id.optional(), offset: z.coerce.number().int().min(0).default(0) }).parse(req.query);
-      return asReader(req.ctx, async (c) => (await c.query(
+      return asReader(req.ctx, async (c) => withBills(c, (await c.query(
         `select t.*, k.name as category, k.group_name, a.name || coalesce(' ••' || a.last4, '') as account, b.name || coalesce(' ••' || b.last4, '') as transfer_account, u.display_name as owner, p.months as plan_months
          from transactions t left join categories k on k.id = t.category_id left join accounts a on a.id = t.account_id left join accounts b on b.id = t.transfer_account_id join users u on u.id = t.owner_id left join installment_plans p on p.id = t.installment_plan_id
          where ($1::text is null or t.status = $1) and ($2::date is null or date_trunc('month', t.txn_date) = date_trunc('month', $2::date)) and ($3::text is null or strpos(lower(t.description), lower($3)) > 0) and ($4::uuid is null or t.account_id = $4 or t.transfer_account_id = $4)
-         order by t.status, t.txn_date desc, t.created_at desc limit 200 offset $5`, [q.status ?? null, q.month ?? null, q.q || null, q.account ?? null, q.offset])).rows);
+         order by t.status, t.txn_date desc, t.created_at desc limit 200 offset $5`, [q.status ?? null, q.month ?? null, q.q || null, q.account ?? null, q.offset])).rows as any[]));
     });
     r.post('/transactions', async (req) => { const b = TxnInput.parse(req.body), fx = await resolveFx(b); return asUser(req.ctx, (c) => createTransaction(c, req.ctx, b, fx)); });
     r.patch('/transactions/:id', async (req) => {
@@ -202,9 +208,11 @@ async function api(app: FastifyInstance) {
       let fx = { rate: old.fx_rate_to_sgd, source: old.fx_source };
       if (b.sgdAmount !== undefined || b.fxRate !== undefined || m.currency !== old.original_currency || (m.date !== old.txn_date && old.fx_source !== 'manual')) fx = await resolveFx({ ...m, sgdAmount: b.sgdAmount, fxRate: b.fxRate });
       return asUser(req.ctx, async (c) => {
-        const type = b.type ?? old.type, pick = (k: keyof typeof b, col: string) => b[k] === undefined ? old[col] : b[k];
-        const cat = type === 'transfer' ? null : pick('categoryId', 'category_id');
+        const pick = (k: keyof typeof b, col: string) => b[k] === undefined ? old[col] : b[k];
+        // Changing only the type drops a category that no longer fits.
+        const { type, categoryId: cat } = await typeAndCategory(c, b.type ?? old.type, b.categoryId === undefined && b.type && b.type !== old.type ? null : pick('categoryId', 'category_id'));
         if (type !== 'transfer' && !cat) throw new AppError(422, 'Choose a category.');
+        if (type === 'transfer' && !pick('accountId', 'account_id')) throw new AppError(422, 'Choose the account the transfer comes from.');
         const { rows: [t] } = await c.query(`update transactions set type=$2, txn_date=$3, description=$4, original_amount=$5, original_currency=$6, fx_rate_to_sgd=$7, fx_source=$8, account_id=$9, transfer_account_id=$10, category_id=$11, property_id=$12, sinking_fund_id=$13, country=$14, visibility=$15, is_irregular=$16, status=$17, merchant_key=$18, payment_method=$19,
           bill_month = case when account_id is distinct from $9 or txn_date <> $3 then null else bill_month end, bill_confirmed = bill_confirmed and account_id is not distinct from $9 and txn_date = $3 where id=$1 returning *`,
           [id, type, m.date, pick('description', 'description'), m.amount, m.currency, fx.rate, fx.source, pick('accountId', 'account_id'), type === 'transfer' ? pick('transferAccountId', 'transfer_account_id') : null, cat, pick('propertyId', 'property_id'), pick('sinkingFundId', 'sinking_fund_id'), pick('country', 'country'), pick('visibility', 'visibility'), pick('irregular', 'is_irregular'), b.status ?? old.status, b.description ? merchantKey(b.description) : old.merchant_key, pick('paymentMethod', 'payment_method')]);
@@ -256,7 +264,7 @@ async function api(app: FastifyInstance) {
     });
     r.get('/imports', async (req) => asReader(req.ctx, async (c) => (await c.query(`select i.*, a.name || coalesce(' ••' || a.last4, '') as account, (select count(*)::int from staging_transactions s where s.import_id = i.id) as lines from statement_imports i join accounts a on a.id = i.account_id order by i.created_at desc limit 50`)).rows));
     r.get('/imports/:id', async (req) => asReader(req.ctx, async (c) => {
-      const { id } = Params.parse(req.params), { rows: [i] } = await c.query('select i.*, a.name as account, a.currency from statement_imports i join accounts a on a.id = i.account_id where i.id = $1', [id]);
+      const { id } = Params.parse(req.params), { rows: [i] } = await c.query('select i.*, a.name as account, a.currency, a.kind as account_kind, a.visibility as account_visibility from statement_imports i join accounts a on a.id = i.account_id where i.id = $1', [id]);
       if (!i) throw new AppError(404, 'Import not found.');
       const lines = (await c.query(`select s.*, t.description as match_description, t.txn_date as match_date, t.converted_sgd_amount as match_sgd from staging_transactions s left join transactions t on t.id = s.match_transaction_id where s.import_id = $1 order by s.line_no`, [id])).rows;
       return { ...i, lines };
@@ -276,7 +284,7 @@ async function api(app: FastifyInstance) {
         return { updated: x.rowCount };
       });
     });
-    r.post('/imports/:id/commit', async (req) => commitImport(req.ctx, Params.parse(req.params).id));
+    r.post('/imports/:id/commit', async (req) => commitImport(req.ctx, Params.parse(req.params).id, z.object({ matchBalance: z.boolean().default(true) }).parse(req.body ?? {}).matchBalance));
     r.post('/imports/:id/rollback', async (req) => rollbackImport(req.ctx, Params.parse(req.params).id));
 
     // ── Card bills ──

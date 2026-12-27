@@ -27,7 +27,8 @@ export function compile(p: Plan): { sql: string; params: unknown[] } {
   if (p.merchant) { const v = bind(`%${p.merchant.replace(/[\\%_]/g, '\\$&')}%`); where.push(`(description ilike ${v} or merchant_key ilike ${v})`); }
   if (p.country) where.push(`country = ${bind(p.country)}`);
   if (p.currency) where.push(`original_currency = ${bind(p.currency)}`);
-  if (p.metric === 'income') where.push(`type = 'income'`); else if (p.metric !== 'net') where.push(`type = 'expense'`);
+  // Money to family is not spending, so it only appears when that category is asked for.
+  if (p.metric === 'income') where.push(`type = 'income'`); else if (p.metric === 'net') where.push(`type <> 'family'`); else where.push(p.category ? `type in ('expense', 'family')` : `type = 'expense'`);
   const w = where.length ? `where ${where.join(' and ')}` : '', lim = bind(Math.max(1, Math.min(100, Math.round(p.limit) || 20)));
   if (p.metric === 'list') return { sql: `select txn_date as date, description, category, original_amount as amount, original_currency as currency, amount_sgd from v_ledger ${w} order by ${p.sort === 'date' ? 'txn_date desc' : p.sort === 'smallest' ? 'amount_sgd' : 'amount_sgd desc'} limit ${lim}`, params };
   const value = p.metric === 'net' ? `sum(case type when 'income' then amount_sgd else -amount_sgd end)` : p.metric === 'count' ? 'count(*)' : p.metric === 'average' ? 'round(avg(amount_sgd), 2)' : 'sum(amount_sgd)';
@@ -54,7 +55,7 @@ export function planByRules(q: string, today: string, cats: { name: string; grou
     : /how many|number of/.test(s) ? 'count' : /average/.test(s) ? 'average' : /\b(net|saved?|savings)\b/.test(s) ? 'net' : /\b(income|earn(ed)?|salary|rent received|rental income)\b/.test(s) ? 'income' : 'spending';
   const group_by: Plan['group_by'] = /by month|per month|monthly|each month|trend/.test(s) ? 'month' : /merchants?|shops?|where (did|do)/.test(s) ? 'merchant' : /group/.test(s) ? 'category_group' : /categor|breakdown|what did .* on/.test(s) ? 'category' : /by country|countries|sg (vs|and) my/.test(s) ? 'country' : /by account|by card|each card/.test(s) ? 'account' : 'none';
   const words = [...new Set(cats.flatMap((k) => [k.name, k.group_name]))].sort((a, b) => b.length - a.length);
-  const SYN: [RegExp, string][] = [[/grocer/, 'Grocery'], [/\b(eating out|dining|restaurants?|food)\b/, 'Restaurant'], [/\b(petrol|fuel)\b/, 'Petrol'], [/\bkids?\b|children/, 'Kid Spending'], [/\bcar\b/, 'Car'], [/tuition/, 'Tuition'], [/subscriptions?/, 'Subscriptions'], [/mortgage|home loan/, 'Home Loan'], [/utilit|electric/, 'Utilities']];
+  const SYN: [RegExp, string][] = [[/grocer/, 'Grocery'], [/\b(eating out|dining|restaurants?|food)\b/, 'Restaurant'], [/\b(petrol|fuel)\b/, 'Petrol'], [/\bkids?\b|children/, 'Kid Spending'], [/\bcar\b/, 'Car'], [/tuition/, 'Tuition'], [/subscriptions?/, 'Subscriptions'], [/mortgage|home loan/, 'Home Loan'], [/utilit|electric/, 'Utilities'], [/\bwife\b/, 'To Wife'], [/\bson\b/, 'To Son'], [/\bdaughter\b/, 'To Daughter'], [/\bfamily transfers?\b|\bto (my )?family\b/, 'Family Transfers']];
   // If the built-in category was renamed, search for its current name.
   const current = (n?: string) => !n || words.some((w) => w.includes(n)) ? n : cats.find((k) => k.builtin_key?.includes(n))?.name ?? n;
   const category = words.find((w) => w !== 'Income' && s.includes(w.toLowerCase())) ?? current(SYN.find(([re]) => re.test(s))?.[1]) ?? null;

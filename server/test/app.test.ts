@@ -107,7 +107,7 @@ describe('statement import: zero duplicates', () => {
       ['create', 'expense', false], ['create', 'expense', false], ['create', 'expense', true], ['create', 'expense', false]]);
     await admin('POST', `/imports/${imp.id}/commit`, undefined, 422);
     await admin('PATCH', `/imports/${imp.id}/lines`, { ids: [imp.lines[7].id], category_id: cat('Shopping & Other') });
-    expect(await admin('POST', `/imports/${imp.id}/commit`)).toEqual({ created: 4, merged: 5, skipped: 0 });
+    expect(await admin('POST', `/imports/${imp.id}/commit`)).toMatchObject({ created: 4, merged: 5, skipped: 0 });
     await admin('POST', `/imports/${imp.id}/commit`, undefined, 409);
     const want = 19.98 + 64.2 + 400 + 74.9 + 1.99 * 2 + 30 - 12;
     expect((await allSpend()).s).toBeCloseTo(want, 2);

@@ -58,6 +58,8 @@ export async function dashboard(c: Db, x: Ctx, month = monthStart(x.today)) {
     return { group: g, category: cat, now, average: a, change: a === null ? null : round2(now - a) };
   }).filter((k) => k.now || k.average).sort((a, b) => b.now - a.now);
 
+  const fam = (r: any) => r.type === 'family', family = { total: pick(cur, fam), items: [...new Set<string>(rows.filter(fam).map((r) => r.cat))].map((cat) => ({ name: cat, now: pick(cur, (r) => fam(r) && r.cat === cat) })).filter((f) => f.now).sort((a, b) => b.now - a.now) };
+
   // Only drafts this person can confirm; the admin can see members' private ones but not change them.
   const pending = (await c.query(`select count(*)::int n from transactions where status = 'pending_review' and (owner_id = app_user() or visibility = 'shared_household')`)).rows[0].n;
   const set = await settings(c);
@@ -77,7 +79,7 @@ export async function dashboard(c: Db, x: Ctx, month = monthStart(x.today)) {
   if (!funds.length) acts.push({ weight: 30, title: 'Set up a sinking fund', detail: 'Spread yearly bills such as car insurance over 12 months.', link: '/plans' });
   acts.push({ weight: 5, title: 'Import this month’s card statement', detail: 'It confirms your entries and catches anything missing.', link: '/import' });
 
-  return { month: cur, isNow, income, baselineIncome, outflow, smoothedOutflow: smoothed, net: round2(income - outflow), savingsRate, fixedRatio, sinkingReadiness: sinking, pace, runwayMonths, health, trend, categories: cats, funds, netWorth: nw, pending, actions: acts.sort((a, b) => b.weight - a.weight).slice(0, 3).map(({ weight, ...a }) => a) };
+  return { month: cur, isNow, income, baselineIncome, family, outflow, smoothedOutflow: smoothed, net: round2(income - outflow), savingsRate, fixedRatio, sinkingReadiness: sinking, pace, runwayMonths, health, trend, categories: cats, funds, netWorth: nw, pending, actions: acts.sort((a, b) => b.weight - a.weight).slice(0, 3).map(({ weight, ...a }) => a) };
 }
 export async function saveSnapshot(c: Db, x: Ctx, d: Awaited<ReturnType<typeof dashboard>>) {
   if (d.isNow) await c.query(`insert into monthly_health_snapshots (user_id, month, score, status, net_worth_sgd, metrics) values ($1,$2,$3,$4,$5,$6)

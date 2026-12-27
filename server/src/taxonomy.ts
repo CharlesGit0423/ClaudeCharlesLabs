@@ -1,5 +1,5 @@
 import type { Db } from './db.ts';
-type Row = [group: string, name: string, country: 'SG' | 'MY', cadence: string, fixed: boolean, sinking: boolean, kind?: 'income'];
+type Row = [group: string, name: string, country: 'SG' | 'MY', cadence: string, fixed: boolean, sinking: boolean, kind?: 'income' | 'transfer'];
 const ROWS: Row[] = [
   ['Kid Spending', 'School Tuition (Secondary)', 'SG', 'monthly/termly', true, true],
   ['Kid Spending', 'School Tuition (Primary)', 'SG', 'monthly/termly', true, true],
@@ -38,6 +38,11 @@ const ROWS: Row[] = [
   ['Income', 'Bonus / AWS', 'SG', 'variable', false, false, 'income'],
   ['Income', 'Rental Income', 'MY', 'monthly', false, false, 'income'],
   ['Income', 'Other Income', 'SG', 'variable', false, false, 'income'],
+  // Not spending. Every transfer category except the first is money that leaves for family.
+  ['Transfers', 'Internal Transfer', 'SG', 'variable', false, false, 'transfer'],
+  ['Family Transfers', 'To Wife', 'SG', 'variable', false, false, 'transfer'],
+  ['Family Transfers', 'To Son', 'SG', 'variable', false, false, 'transfer'],
+  ['Family Transfers', 'To Daughter', 'SG', 'variable', false, false, 'transfer'],
 ];
 export async function seedCategories(c: Db, householdId: string) {
   for (const [g, n, co, cad, fixed, sink, kind] of ROWS)
@@ -46,6 +51,7 @@ export async function seedCategories(c: Db, householdId: string) {
 }
 /** Tier 3: deterministic keyword rules → built-in category key (the original name, even if renamed since). */
 export const KEYWORDS: [RegExp, string][] = [
+  [/\bNTUC-?UMS\b/, 'Memberships'],
   [/\b(LOTUS|LOTUSS|AEON BIG|GIANT|FAIRPRICE|NTUC|COLD STORAGE|SHENG SIONG|JAYA GROCER|VILLAGE GROCER|DON DON DONKI|DONKI|REDMART|PRIME SUPERMARKET|ECONSAVE|MYDIN|GROCER\w*|SUPERMARKET)\b/, 'Grocery'],
   [/\b(PETRONAS|SHELL|CALTEX|ESSO|SPC|PETRON|BHP|PETROL)\b/, 'Petrol'],
   [/\b(PLUS HIGHWAY|TOUCH N GO|TNG|AUTOPASS|PARKING|TOLL|LTA ERP|EZ-?LINK MOTORING)\b/, 'Parking & Tolls'],
@@ -68,9 +74,11 @@ export const KEYWORDS: [RegExp, string][] = [
   [/\b(GRAB ?FOOD|FOODPANDA|DELIVEROO|RESTAURANT|RESTORAN|CAFE|KOPITIAM|STARBUCKS|MCDONALD\w*|KFC|TOAST BOX|YA KUN|KOUFU|FOOD REPUBLIC|OLDTOWN|HAIDILAO|SUSHI|BAKERY|LUNCH|DINNER|BREAKFAST|COFFEE)\b/, 'Foods – Restaurant'],
   [/\b(GRAB|GOJEK|COMFORT|CDG|BUS MRT|BUS\/MRT|SMRT|SIMPLYGO|TADA|TAXI|KTMB)\b/, 'Transport'],
   [/\b(SHOPEE|LAZADA|AMAZON|QOO10|TAOBAO|UNIQLO|IKEA|DECATHLON|COURTS|HARVEY NORMAN|GUARDIAN|WATSONS|DAISO)\b/, 'Shopping & Other'],
-  [/\bPERSONAL LOAN\b/, 'Personal Loan'],
+  [/\b(PERSONAL LOAN|CASHONE)\b/, 'Personal Loan'],
   [/\b(LATE (PAYMENT )?(CHARGE|FEE)\w*|ANNUAL FEE|FINANCE CHARGE\w*|INTEREST CHARGE\w*)\b/, 'Card Fees & Interest'],
   [/\b(BONUS|AWS PAYOUT|13TH MONTH)\b/, 'Bonus / AWS'],
   [/\b(SALARY|PAYROLL)\b/, 'Salary'],
   [/\b(RENTAL|TENANT|SEWA)\b/, 'Rental Income'],
+  [/\b(INTEREST EARNED|CREDIT INTEREST|CASH ?BACK|CASH REBATE)\b/, 'Other Income'],
+  [/\b(CASH ?BACK|CASH REBATE)\b/, 'Card Fees & Interest'], // on a card it lowers what you owe
 ];
