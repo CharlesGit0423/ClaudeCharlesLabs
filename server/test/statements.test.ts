@@ -79,3 +79,46 @@ describe('transfer categories', () => {
     await admin('POST', `/imports/${two.id}/commit`, { matchBalance: false }); expect((await admin('GET', `/transactions?account=${dbs.id}`)).map((t: any) => t.category).sort()).toEqual(['Internal Transfer', 'Internal Transfer', 'To Wife', 'To Wife']);
   });
 });
+
+describe('transfers between currencies', () => {
+  const bal = async (id: string) => (await admin('GET', '/balances')).find((a: any) => a.id === id).balance;
+  const pair = async () => [await account(admin, { name: 'DBS', kind: 'bank', opening_balance: 5000 }), await account(admin, { name: 'Maybank', kind: 'bank', currency: 'MYR', opening_balance: 100 })];
+  const send = (a: any, b: any, more = {}, code = 200) => admin('POST', '/transactions', { type: 'transfer', date: day(-5), description: 'To Malaysia', amount: 1000, currency: 'SGD', categoryId: cat('Internal Transfer'), accountId: a.id, transferAccountId: b.id, ...more }, code);
+  const csv = (rows: [string, string, string][]) => 'Transaction Date,Description,Withdrawal,Deposit\n' + rows.map((r) => `${dmy(r[0])},${r[1]},${r[2].startsWith('-') ? `,${r[2].slice(1)}` : `${r[2]},`}`).join('\n');
+  beforeEach(() => asSystem((c) => c.query(`insert into fx_rate_cache (base, rate_date, rate_to_sgd, source) values ('MYR', $1, 0.3, 'test')`, [day(-9)])));
+
+  it('credits MYR at the entered amount, or the market rate when blank', async () => {
+    const [sg, my] = await pair(), t = await send(sg, my, { receivedAmount: 3180 }); expect(t).toMatchObject({ received_amount: 3180, received_currency: 'MYR', converted_sgd_amount: 1000 });
+    expect([await bal(sg.id), await bal(my.id)]).toEqual([4000, 3280]); expect(await spend(admin)).toBe(0);
+    await admin('PATCH', `/transactions/${t.id}`, { receivedAmount: 3200 }); expect(await bal(my.id)).toBe(3300);
+    await admin('PATCH', `/transactions/${t.id}`, { description: 'Renamed' }); expect(await bal(my.id)).toBe(3300);
+    // A changed amount makes the old figure wrong, so it goes back to the market rate (0.3).
+    await admin('PATCH', `/transactions/${t.id}`, { amount: 600 }); expect([await bal(sg.id), await bal(my.id)]).toEqual([4400, 2100]);
+    expect(await admin('PATCH', `/transactions/${t.id}`, { type: 'expense', categoryId: cat('Grocery'), receivedAmount: 5 })).toMatchObject({ received_amount: null, transfer_account_id: null });
+    await send(sg, my, { amount: -5, receivedAmount: 5 }, 422); expect((await admin('GET', `/fx?from=SGD&to=MYR&date=${today}`)).rate).toBeCloseTo(1 / 0.3, 6);
+  });
+  it('works from MYR to SGD, and ignores a received amount in the same currency', async () => {
+    const [sg, my] = await pair(), t = await send(my, sg, { amount: 320, currency: 'MYR', receivedAmount: 100 }); expect(t.converted_sgd_amount).toBe(100); expect([await bal(sg.id), await bal(my.id)]).toEqual([5100, -220]);
+    await admin('PATCH', `/transactions/${t.id}`, { receivedAmount: null }); expect(await bal(sg.id)).toBe(5096);
+    const uob = await account(admin, { name: 'UOB', kind: 'bank' }); expect((await send(sg, uob, { receivedAmount: 7 })).received_amount).toBeNull(); expect(await bal(uob.id)).toBe(1000);
+  });
+  it('pays a MYR card from an SGD account', async () => {
+    const [sg] = await pair(), card = await account(admin, { name: 'AmBank', currency: 'MYR', statement_day: 1, due_day: 20 }), month = addMonths(monthStart(today), -1);
+    await admin('PATCH', `/card-bills/${card.id}/${month}`, { bank_amount: 320 }); await admin('POST', `/card-bills/${card.id}/${month}/pay`, { amount: 320, date: today, fromAccountId: sg.id, takenAmount: 101 });
+    expect(await admin('GET', `/card-bills/${card.id}/${month}`)).toMatchObject({ paid: 320, remaining: 0 }); expect([await bal(sg.id), await bal(card.id)]).toEqual([4899, 320]);
+  });
+  it('matches both banks\' statements to one transfer, and rolls back', async () => {
+    const [sg, my] = await pair(), t = await send(sg, my);
+    const a = await upload(admin, sg.id, 'sg.csv', csv([[day(-5), 'To Malaysia', '1000.00']])); expect(a.lines[0]).toMatchObject({ action: 'merge', match_transaction_id: t.id }); await admin('POST', `/imports/${a.id}/commit`, {});
+    const b = await upload(admin, my.id, 'my.csv', csv([[day(-4), 'INWARD REMITTANCE', '-3290.55']])); expect(b.lines[0]).toMatchObject({ action: 'merge', match_transaction_id: t.id, needs_review: true });
+    await admin('PATCH', `/imports/${b.id}/lines`, { ids: [b.lines[0].id], approve: true }); await admin('POST', `/imports/${b.id}/commit`, {}); expect([await bal(sg.id), await bal(my.id)]).toEqual([4000, 3390.55]);
+    // The next statement cannot use the same transfer again.
+    const c = await upload(admin, my.id, 'my2.csv', csv([[day(-3), 'INWARD REMITTANCE 2', '-3290.55']])); expect(c.lines[0].action).toBe('create');
+    await admin('POST', `/imports/${b.id}/rollback`); expect([await bal(sg.id), await bal(my.id)]).toEqual([4000, 3433.33]);
+  });
+  it('does not add a same-currency transfer twice', async () => {
+    const [sg] = await pair(), uob = await account(admin, { name: 'UOB', kind: 'bank' }), t = await send(sg, uob);
+    for (const [id, amount] of [[sg.id, '1000.00'], [uob.id, '-1000.00']]) { const i = await upload(admin, id, 'x.csv', csv([[day(-5), 'To Malaysia', amount]])); expect(i.lines[0].match_transaction_id).toBe(t.id); if (i.lines[0].needs_review) await admin('PATCH', `/imports/${i.id}/lines`, { ids: [i.lines[0].id], approve: true }); await admin('POST', `/imports/${i.id}/commit`, {}); }
+    expect([await bal(sg.id), await bal(uob.id)]).toEqual([4000, 1000]);
+  });
+});

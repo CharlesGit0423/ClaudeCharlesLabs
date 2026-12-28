@@ -18,7 +18,7 @@ import { asReader, asSystem, asUser, type Ctx, type Db } from './db.ts';
 import { forecast, loadBaseline, outlook, project, scenarioEvents } from './forecast.ts';
 import { matchBalance } from './balance.ts';
 import { commitImport, rollbackImport, stageStatement } from './imports.ts';
-import { advancePolicy, autoResolveReminders, cancelPlan, classifierData, classify, convertToPlan, createTransaction, Currency, DateStr, learnMerchant, Money, parseQuickAdd, PayMethod, resolveFx, TxnInput, typeAndCategory, Vis } from './ledger.ts';
+import { advancePolicy, autoResolveReminders, cancelPlan, classifierData, classify, convertToPlan, createTransaction, Currency, DateStr, learnMerchant, Money, parseQuickAdd, PayMethod, landing, resolveFx, resolveTransaction, TxnInput, typeAndCategory, Vis } from './ledger.ts';
 import { fxToSgd } from './market.ts';
 import { runRecurring } from './recurring.ts';
 import { commitments, educationPlan, emergency, runway } from './protection.ts';
@@ -191,12 +191,14 @@ async function api(app: FastifyInstance) {
     r.get('/transactions', async (req) => {
       const q = z.object({ status: z.enum(['posted', 'pending_review']).optional(), month: DateStr.optional(), q: z.string().max(100).optional(), account: Id.optional(), offset: z.coerce.number().int().min(0).default(0) }).parse(req.query);
       return asReader(req.ctx, async (c) => withBills(c, (await c.query(
-        `select t.*, k.name as category, k.group_name, a.name || coalesce(' ••' || a.last4, '') as account, b.name || coalesce(' ••' || b.last4, '') as transfer_account, u.display_name as owner, p.months as plan_months
+        `select t.*, k.name as category, k.group_name, a.name || coalesce(' ••' || a.last4, '') as account, b.name || coalesce(' ••' || b.last4, '') as transfer_account, b.currency as transfer_currency, u.display_name as owner, p.months as plan_months
          from transactions t left join categories k on k.id = t.category_id left join accounts a on a.id = t.account_id left join accounts b on b.id = t.transfer_account_id join users u on u.id = t.owner_id left join installment_plans p on p.id = t.installment_plan_id
          where ($1::text is null or t.status = $1) and ($2::date is null or date_trunc('month', t.txn_date) = date_trunc('month', $2::date)) and ($3::text is null or strpos(lower(t.description), lower($3)) > 0) and ($4::uuid is null or t.account_id = $4 or t.transfer_account_id = $4)
          order by t.status, t.txn_date desc, t.created_at desc limit 200 offset $5`, [q.status ?? null, q.month ?? null, q.q || null, q.account ?? null, q.offset])).rows as any[]));
     });
-    r.post('/transactions', async (req) => { const b = TxnInput.parse(req.body), fx = await resolveFx(b); return asUser(req.ctx, (c) => createTransaction(c, req.ctx, b, fx)); });
+    r.post('/transactions', async (req) => { const b = TxnInput.parse(req.body), fx = await resolveTransaction(req.ctx, b); return asUser(req.ctx, (c) => createTransaction(c, req.ctx, b, fx)); });
+    /** Market rate for one unit of `from`, in `to`. */
+    r.get('/fx', async (req) => { const q = z.object({ from: Currency, to: Currency, date: DateStr }).parse(req.query), a = await fxToSgd(q.from, q.date), b = await fxToSgd(q.to, q.date); return { rate: a.rate / b.rate, date: a.date < b.date ? a.date : b.date }; });
     r.patch('/transactions/:id', async (req) => {
       const { id } = Params.parse(req.params);
       const b = TxnInput.omit({ id: true, origin: true, salary: true }).extend({ status: z.literal('posted'), irregular: z.boolean(), type: z.enum(['expense', 'income', 'transfer']), currency: Currency }).partial().parse(req.body);
@@ -206,16 +208,23 @@ async function api(app: FastifyInstance) {
       const moved = m.amount !== old.original_amount || m.currency !== old.original_currency || m.date !== old.txn_date;
       if (old.installment_plan_id && (moved || b.type)) throw new AppError(409, 'This belongs to an installment plan. Cancel the plan first.');
       let fx = { rate: old.fx_rate_to_sgd, source: old.fx_source };
+      // A new amount, currency or destination makes the old received amount wrong, unless a new one is given.
+      const to = b.transferAccountId === undefined ? old.transfer_account_id : b.transferAccountId, kept = m.amount === old.original_amount && m.currency === old.original_currency && to === old.transfer_account_id;
+      const land = await landing(req.ctx, { ...m, transferAccountId: (b.type ?? old.type) === 'transfer' || b.categoryId ? to : null, receivedAmount: b.receivedAmount === undefined && kept ? old.received_amount : b.receivedAmount });
+      if (land.receivedCurrency === 'SGD') b.sgdAmount = land.received!;
+      const cleared = !land.received && old.received_currency === 'SGD' && b.sgdAmount === undefined && b.fxRate === undefined;
+      if (cleared) fx = await resolveFx(m); // the rate came from the amount received, so it goes back to the market rate
       if (b.sgdAmount !== undefined || b.fxRate !== undefined || m.currency !== old.original_currency || (m.date !== old.txn_date && old.fx_source !== 'manual')) fx = await resolveFx({ ...m, sgdAmount: b.sgdAmount, fxRate: b.fxRate });
       return asUser(req.ctx, async (c) => {
+        if (cleared) await c.query(`select set_config('app.fx_restore', 'on', true)`);
         const pick = (k: keyof typeof b, col: string) => b[k] === undefined ? old[col] : b[k];
         // Changing only the type drops a category that no longer fits.
         const { type, categoryId: cat } = await typeAndCategory(c, b.type ?? old.type, b.categoryId === undefined && b.type && b.type !== old.type ? null : pick('categoryId', 'category_id'));
         if (type !== 'transfer' && !cat) throw new AppError(422, 'Choose a category.');
         if (type === 'transfer' && !pick('accountId', 'account_id')) throw new AppError(422, 'Choose the account the transfer comes from.');
-        const { rows: [t] } = await c.query(`update transactions set type=$2, txn_date=$3, description=$4, original_amount=$5, original_currency=$6, fx_rate_to_sgd=$7, fx_source=$8, account_id=$9, transfer_account_id=$10, category_id=$11, property_id=$12, sinking_fund_id=$13, country=$14, visibility=$15, is_irregular=$16, status=$17, merchant_key=$18, payment_method=$19,
+        const { rows: [t] } = await c.query(`update transactions set type=$2, txn_date=$3, description=$4, original_amount=$5, original_currency=$6, fx_rate_to_sgd=$7, fx_source=$8, account_id=$9, transfer_account_id=$10, category_id=$11, property_id=$12, sinking_fund_id=$13, country=$14, visibility=$15, is_irregular=$16, status=$17, merchant_key=$18, payment_method=$19, received_amount=$20, received_currency=$21,
           bill_month = case when account_id is distinct from $9 or txn_date <> $3 then null else bill_month end, bill_confirmed = bill_confirmed and account_id is not distinct from $9 and txn_date = $3 where id=$1 returning *`,
-          [id, type, m.date, pick('description', 'description'), m.amount, m.currency, fx.rate, fx.source, pick('accountId', 'account_id'), type === 'transfer' ? pick('transferAccountId', 'transfer_account_id') : null, cat, pick('propertyId', 'property_id'), pick('sinkingFundId', 'sinking_fund_id'), pick('country', 'country'), pick('visibility', 'visibility'), pick('irregular', 'is_irregular'), b.status ?? old.status, b.description ? merchantKey(b.description) : old.merchant_key, pick('paymentMethod', 'payment_method')]);
+          [id, type, m.date, pick('description', 'description'), m.amount, m.currency, fx.rate, fx.source, pick('accountId', 'account_id'), type === 'transfer' ? pick('transferAccountId', 'transfer_account_id') : null, cat, pick('propertyId', 'property_id'), pick('sinkingFundId', 'sinking_fund_id'), pick('country', 'country'), pick('visibility', 'visibility'), pick('irregular', 'is_irregular'), b.status ?? old.status, b.description ? merchantKey(b.description) : old.merchant_key, pick('paymentMethod', 'payment_method'), ...(type === 'transfer' ? [land.received, land.receivedCurrency] : [null, null])]);
         if (!t) throw new AppError(403, 'You can view this but not change it.');
         if (b.categoryId && b.categoryId !== old.category_id) await learnMerchant(c, req.ctx, t.merchant_key, b.categoryId);
         if (t.status === 'posted' && old.status !== 'posted') await autoResolveReminders(c, t);
@@ -297,11 +306,12 @@ async function api(app: FastifyInstance) {
     /** Put purchases on another bill, for example when the bank settled them after the cut-off. */
     r.post('/card-bills/:id/:month/move', async (req) => { const p = BillParams.parse(req.params), { ids } = z.object({ ids: z.array(Id).min(1).max(500) }).parse(req.body); return asUser(req.ctx, (c) => moveToBill(c, req.ctx, p.id, ids, p.month)); });
     r.post('/card-bills/:id/:month/pay', async (req) => {
-      const p = BillParams.parse(req.params), b = z.object({ amount: Money.positive(), date: DateStr, fromAccountId: Id }).parse(req.body);
+      const p = BillParams.parse(req.params), b = z.object({ amount: Money.positive(), date: DateStr, fromAccountId: Id, /** In the paying account's currency, when it differs from the card's. */ takenAmount: Money.positive().nullish() }).parse(req.body);
       if (b.date > req.ctx.today) throw new AppError(422, 'Record the payment once it has been made.');
       if (b.fromAccountId === p.id) throw new AppError(422, 'Choose the account you paid from.');
       const bill = await asUser(req.ctx, (c) => billDetail(c, req.ctx, p.id, p.month));
-      const t = TxnInput.parse({ type: 'transfer', date: b.date, description: `${bill.card.name} bill payment`, amount: b.amount, currency: bill.card.currency, accountId: b.fromAccountId, transferAccountId: p.id }), fx = await resolveFx(t);
+      const from = b.takenAmount ? await asUser(req.ctx, async (c) => (await c.query('select currency from accounts where id = $1', [b.fromAccountId])).rows[0]?.currency) : null, cross = from && from !== bill.card.currency;
+      const t = TxnInput.parse({ type: 'transfer', date: b.date, description: `${bill.card.name} bill payment`, amount: cross ? b.takenAmount : b.amount, currency: cross ? from : bill.card.currency, receivedAmount: cross ? b.amount : null, accountId: b.fromAccountId, transferAccountId: p.id }), fx = await resolveTransaction(req.ctx, t);
       return asUser(req.ctx, async (c) => { const row = await createTransaction(c, req.ctx, t, fx); return (await c.query('update transactions set bill_month = $2 where id = $1 returning *', [row.id, p.month])).rows[0]; });
     });
 
