@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { Ctx, Db } from './db.ts';
+import { asUser, type Ctx, type Db } from './db.ts';
 import { fxToSgd } from './market.ts';
 import { KEYWORDS } from './taxonomy.ts';
 import { addDays, addMonths, AppError, isDate, keysMatch, merchantKey, round2 } from './util.ts';
@@ -19,6 +19,8 @@ export const TxnInput = z.object({
   country: z.enum(['SG', 'MY', 'OTHER']).optional(), visibility: Vis.optional(), irregular: z.boolean().default(false), paymentMethod: PayMethod.nullish(),
   /** Override: what the bank actually charged in SGD, or the rate used. */
   sgdAmount: Money.optional(), fxRate: z.number().positive().optional(),
+  /** For a transfer to an account in another currency: what arrived there. */
+  receivedAmount: Money.positive().nullish(),
   salary: z.object({ gross: Money.min(0), employeeCpf: Money.min(0), employerCpf: Money.min(0), isBonus: z.boolean().default(false) }).optional(),
   origin: z.enum(['manual', 'quick_add']).default('manual'),
 });
@@ -33,20 +35,35 @@ export async function resolveFx(m: { amount: number; currency: string; date: str
   if (m.fxRate) return { rate: Number(m.fxRate.toFixed(8)), source: 'manual' };
   return { rate: (await fxToSgd(m.currency, m.date)).rate, source: 'market' };
 }
+export type Fx = { rate: number; source: string; received?: number | null; receivedCurrency?: string | null };
+/** What a transfer brings into an account of another currency. Null when the currencies match, or it is left to the market rate. */
+export async function landing(x: Ctx, m: { amount: number; currency: string; date: string; transferAccountId?: string | null; receivedAmount?: number | null }) {
+  const to = m.transferAccountId ? await asUser(x, async (c) => (await c.query('select currency from accounts where id = $1', [m.transferAccountId])).rows[0]?.currency as string | undefined) : undefined;
+  if (!to || to === m.currency) return { received: null, receivedCurrency: null };
+  if (m.amount < 0) throw new AppError(422, 'Enter a transfer as a positive amount.');
+  if (m.receivedAmount) return { received: m.receivedAmount, receivedCurrency: to };
+  await fxToSgd(to, m.date).catch(() => { throw new AppError(422, `No ${to} market rate is available for ${m.date}. Enter the exchange rate or the amount received.`, 'fx_unavailable'); });
+  return { received: null, receivedCurrency: null };
+}
+export async function resolveTransaction(x: Ctx, t: TxnInput): Promise<Fx> {
+  const l = await landing(x, t);
+  // What arrived in SGD is also what the money was worth in SGD.
+  return { ...await resolveFx(l.receivedCurrency === 'SGD' ? { ...t, sgdAmount: l.received! } : t), ...l };
+}
 export const manualRate = (orig: number, sgd: number) => Number((sgd / orig).toFixed(8));
 
 /** Resolve FX first (it may call out), then insert inside the caller's transaction. */
-export async function createTransaction(c: Db, x: Ctx, t: TxnInput, fx: { rate: number; source: string }) {
+export async function createTransaction(c: Db, x: Ctx, t: TxnInput, fx: Fx) {
   t = { ...t, ...await typeAndCategory(c, t.type, t.categoryId) };
   if (t.type === 'transfer' && !t.accountId) throw new AppError(422, 'Choose the account the transfer comes from.');
   if (t.type !== 'transfer' && !t.categoryId) throw new AppError(422, 'Choose a category.');
   const acct = t.accountId ? (await c.query('select visibility, kind from accounts where id = $1', [t.accountId])).rows[0] : null;
   const vis = t.visibility ?? acct?.visibility, method = t.paymentMethod ?? ({ credit_card: 'card', cash: 'cash' } as Record<string, string>)[t.type === 'expense' ? acct?.kind : ''] ?? null;
   const { rows: [r] } = await c.query(
-    `insert into transactions (id, household_id, owner_id, visibility, account_id, transfer_account_id, category_id, property_id, sinking_fund_id, type, txn_date, description, merchant_key, country, original_amount, original_currency, fx_rate_to_sgd, fx_source, converted_sgd_amount, is_irregular, origin, payment_method)
-     values (coalesce($1, gen_random_uuid()),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,0,$19,$20,$21) on conflict (id) do nothing returning *`,
+    `insert into transactions (id, household_id, owner_id, visibility, account_id, transfer_account_id, category_id, property_id, sinking_fund_id, type, txn_date, description, merchant_key, country, original_amount, original_currency, fx_rate_to_sgd, fx_source, converted_sgd_amount, is_irregular, origin, payment_method, received_amount, received_currency)
+     values (coalesce($1, gen_random_uuid()),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,0,$19,$20,$21,$22,$23) on conflict (id) do nothing returning *`,
     [t.id ?? null, x.householdId, x.userId, vis ?? 'private', t.accountId ?? null, t.type === 'transfer' ? t.transferAccountId ?? null : null, t.categoryId ?? null, t.propertyId ?? null, t.sinkingFundId ?? null,
-      t.type, t.date, t.description, merchantKey(t.description), t.country ?? (t.currency === 'MYR' ? 'MY' : 'SG'), t.amount, t.currency, fx.rate, fx.source, t.irregular || !!t.salary?.isBonus, t.origin, method]);
+      t.type, t.date, t.description, merchantKey(t.description), t.country ?? (t.currency === 'MYR' ? 'MY' : 'SG'), t.amount, t.currency, fx.rate, fx.source, t.irregular || !!t.salary?.isBonus, t.origin, method, t.type === 'transfer' ? fx.received ?? null : null, t.type === 'transfer' ? fx.receivedCurrency ?? null : null]);
   if (!r) { // same client id sent twice (offline retry)
     const { rows: [old] } = await c.query('select * from transactions where id = $1 and owner_id = $2', [t.id, x.userId]);
     if (!old) throw new AppError(409, 'That id is already used.');

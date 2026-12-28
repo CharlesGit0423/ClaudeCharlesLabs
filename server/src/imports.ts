@@ -66,8 +66,11 @@ async function stageLines(c: Db, x: Ctx, importId: string, acct: any, lines: Lin
   const isCard = acct.kind === 'credit_card', accountId = acct.id;
   const { cats, learned } = await classifierData(c);
   const from = lines.reduce((a, l) => l.date < a ? l.date : a, '9999'), to = lines.reduce((a, l) => l.date > a ? l.date : a, '0000');
-  const existing = (await c.query(`select * from transactions where not is_installment_parent and txn_date between $1::date - 5 and $2::date + 5
-      and (account_id = $3 or transfer_account_id = $3 or account_id is null)`, [from, to, accountId])).rows;
+  const existing = (await c.query(`select *, fx_on($4::currency_code, txn_date) as acct_fx from transactions where not is_installment_parent and txn_date between $1::date - 5 and $2::date + 5
+      and (account_id = $3 or transfer_account_id = $3 or account_id is null)`, [from, to, accountId, acct.currency])).rows;
+  // A transfer is on two statements. It stays open to match until this account's own statement has listed it.
+  const listed = new Set((await c.query(`select s.committed_transaction_id as id from staging_transactions s join statement_imports i on i.id = s.import_id where i.account_id = $1 and i.status = 'committed' and s.action <> 'skip'`, [accountId])).rows.map((r) => r.id));
+  const settled = (t: any) => t.reconciled_at && !(t.type === 'transfer' && t.account_id && t.transfer_account_id && !listed.has(t.id));
   const rules = (await c.query('select * from recurring_rules where active and (account_id = $1 or account_id is null)', [accountId])).rows;
   const plans = (await c.query('select * from installment_plans where account_id = $1 or account_id is null', [accountId])).rows;
   const slices = (await c.query('select installment_plan_id p, installment_no n from transactions where installment_plan_id is not null and not is_installment_parent and reconciled_at is not null')).rows;
@@ -79,7 +82,7 @@ async function stageLines(c: Db, x: Ctx, importId: string, acct: any, lines: Lin
   const used = new Set<string>(), ordinals = new Map<string, number>(), usedOcc = new Set<string>();
   // In account currency, how much an existing entry took out of this account.
   const outOf = (t: any) => {
-    const v = t.original_currency === acct.currency ? t.original_amount : acct.currency === 'SGD' ? t.converted_sgd_amount : null;
+    const v = t.transfer_account_id === accountId && t.received_currency === acct.currency ? t.received_amount : t.original_currency === acct.currency ? t.original_amount : acct.currency === 'SGD' ? t.converted_sgd_amount : t.acct_fx ? round2(t.converted_sgd_amount / t.acct_fx) : null;
     return v === null ? null : t.type === 'income' || t.transfer_account_id === accountId ? -v : v;
   };
 
@@ -94,7 +97,7 @@ async function stageLines(c: Db, x: Ctx, importId: string, acct: any, lines: Lin
     const fingerprint = sha256(`${base}|${ord}`);
     const s: any = { type: 'expense', category: null, tier: null, confidence: 0, action: 'create', reason: '', match: null, rule: null, occ: null, plan: null, planNo: null, review: true };
     const merge = (t: any, reason: string, confidence: number) => { Object.assign(s, { action: 'merge', match: t.id, type: t.type, category: t.category_id, reason, confidence, review: confidence < 0.8 }); used.add(t.id); };
-    const free = existing.filter((t) => !used.has(t.id) && !t.reconciled_at && near(t.txn_date, l.date));
+    const free = existing.filter((t) => !used.has(t.id) && !settled(t) && near(t.txn_date, l.date));
 
     if (seen.has(fingerprint)) Object.assign(s, { action: 'skip', reason: 'Already imported from an earlier statement', confidence: 1, review: false });
     else if ((isCard && l.amount < 0 && PAYMENT_IN.test(l.description) && !/REFUND|REVERSAL|CASHBACK/i.test(l.description)) || (!isCard && l.amount > 0 && CARD_BILL.test(l.description))) {
@@ -151,7 +154,7 @@ async function stageLines(c: Db, x: Ctx, importId: string, acct: any, lines: Lin
           const cand = free.filter((t) => t.type !== 'transfer' || !isCard).map((t) => ({ t, a: amt(t), m: similar(t.merchant_key, key) }))
             .filter((q) => q.a).sort((a, b) => Number(b.m) - Number(a.m) || b.a - a.a || Number(b.t.account_id === accountId) - Number(a.t.account_id === accountId) || Math.abs(diffDays(a.t.txn_date, l.date)) - Math.abs(diffDays(b.t.txn_date, l.date)))[0];
           const known = classify(l.description, moves, new Map([...learned].filter(([, id]) => moves.some((q) => q.id === id))));
-          if (cand) merge(cand.t, cand.m ? 'Matches an entry you already have' : cand.a === 3 ? 'Same amount as an entry near this date: check it is the same purchase' : 'Close to a foreign-currency entry near this date: check it is the same purchase', cand.m ? 0.95 : 0.6);
+          if (cand) merge(cand.t, cand.t.type === 'transfer' && cand.t.transfer_account_id === accountId ? 'A transfer you recorded arriving here: check it is the same one' : cand.m ? 'Matches an entry you already have' : cand.a === 3 ? 'Same amount as an entry near this date: check it is the same purchase' : 'Close to a foreign-currency entry near this date: check it is the same purchase', cand.m ? 0.95 : 0.6);
           else if (!isCard && known.tier === 1) Object.assign(s, { type: 'transfer', category: known.categoryId, confidence: known.confidence, tier: 1, reason: 'Known transfer: not counted as spending', review: known.confidence < 0.8 });
           else if (!isCard && MOVE.test(l.description) && own.some((b) => b.test(l.description))) Object.assign(s, { type: 'transfer', category: internal, confidence: 0.6, tier: 3, reason: 'Looks like money moved between your own accounts, which is not spending or income' });
           else {
@@ -199,15 +202,16 @@ export async function commitImport(x: Ctx, importId: string, useBalance = true) 
         const { rows: [t] } = await c.query('select * from transactions where id = $1 for update', [r.match_transaction_id]);
         if (!t) throw new AppError(409, `Line ${r.line_no}: the matching entry no longer exists. Upload the statement again.`);
         if (t.reconciled_at && t.type !== 'transfer') throw new AppError(409, `Line ${r.line_no}: the matching entry was already matched to another statement line. Upload the statement again.`);
-        const prior = { status: t.status, original_amount: t.original_amount, fx_rate_to_sgd: t.fx_rate_to_sgd, fx_source: t.fx_source, account_id: t.account_id, category_id: t.category_id, payment_method: t.payment_method, bill_month: t.bill_month, bill_confirmed: t.bill_confirmed, reconciled_at: t.reconciled_at, import_fingerprint: t.import_fingerprint };
+        const prior = { status: t.status, original_amount: t.original_amount, fx_rate_to_sgd: t.fx_rate_to_sgd, fx_source: t.fx_source, account_id: t.account_id, category_id: t.category_id, payment_method: t.payment_method, bill_month: t.bill_month, bill_confirmed: t.bill_confirmed, reconciled_at: t.reconciled_at, received_amount: t.received_amount, received_currency: t.received_currency, import_fingerprint: t.import_fingerprint };
         let amount = t.original_amount, rate = t.fx_rate_to_sgd, src = t.fx_source;
         const signed = t.type === 'income' || t.transfer_account_id === imp.account_id ? -r.amount : r.amount;
         if (t.original_currency === imp.currency) { if (!t.installment_plan_id) amount = signed; }
         else if (imp.currency === 'SGD') { rate = manualRate(t.original_amount, signed); src = 'manual'; } // what the card really charged
+        const arrived = t.transfer_account_id === imp.account_id && t.original_currency !== imp.currency; // what the bank really credited
         const setPrint = !t.import_fingerprint && (t.account_id === imp.account_id || !t.account_id);
         const { rows: [u] } = await c.query(
-          `update transactions set status = 'posted', original_amount = $2, fx_rate_to_sgd = $3, fx_source = $4, account_id = coalesce(account_id, $5), category_id = coalesce(category_id, $6), reconciled_at = now(), import_fingerprint = coalesce(import_fingerprint, $7), payment_method = coalesce(payment_method, $8) where id = $1 returning *`,
-          [t.id, amount, rate, src, imp.account_id, t.type !== 'transfer' || isMove.has(r.category_id) ? r.category_id : null, setPrint ? r.fingerprint : null, methodOf(r.description, imp.kind === 'credit_card')]);
+          `update transactions set status = 'posted', original_amount = $2, fx_rate_to_sgd = $3, fx_source = $4, account_id = coalesce(account_id, $5), category_id = coalesce(category_id, $6), reconciled_at = now(), import_fingerprint = coalesce(import_fingerprint, $7), payment_method = coalesce(payment_method, $8), received_amount = $9, received_currency = $10 where id = $1 returning *`,
+          [t.id, amount, rate, src, imp.account_id, t.type !== 'transfer' || isMove.has(r.category_id) ? r.category_id : null, setPrint ? r.fingerprint : null, methodOf(r.description, imp.kind === 'credit_card'), arrived ? -r.amount : t.received_amount, arrived ? imp.currency : t.received_currency]);
         if (!u) throw new AppError(403, `Line ${r.line_no}: you cannot change the matching entry.`);
         await c.query('update staging_transactions set prior_state = $2 where id = $1', [r.id, prior]);
         await autoResolveReminders(c, u);
@@ -271,6 +275,7 @@ export async function rollbackImport(x: Ctx, importId: string) {
         const p = s.prior_state;
         await c.query(`update transactions set status = $2, original_amount = $3, fx_rate_to_sgd = $4, fx_source = $5, account_id = $6, category_id = $7, reconciled_at = $8, import_fingerprint = $9, payment_method = case when $10 then $11 else payment_method end where id = $1`,
           [s.committed_transaction_id, p.status, p.original_amount, p.fx_rate_to_sgd, p.fx_source, p.account_id, p.category_id, p.reconciled_at, p.import_fingerprint, 'payment_method' in p, p.payment_method ?? null]);
+        if ('received_amount' in p) await c.query('update transactions set received_amount = $2, received_currency = $3 where id = $1', [s.committed_transaction_id, p.received_amount, p.received_currency]);
         if (imp.bill_month && 'bill_month' in p) await c.query('update transactions set bill_month = $2, bill_confirmed = $3 where id = $1', [s.committed_transaction_id, p.bill_month, p.bill_confirmed]);
         if (s.t_rule && p.status === 'pending_review') await reopen(c, s.t_rule, s.t_occ);
       }

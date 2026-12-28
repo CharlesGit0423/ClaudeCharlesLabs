@@ -45,7 +45,7 @@ export async function cardBills(c: Db, x: Ctx, only?: { accountId: string; month
     const saved = (await c.query('select * from card_bills where account_id = $1', [card.id])).rows, schedule: Schedule = { ...card, set: new Map(saved.map((r) => [r.month, r])) };
     const open = billFor(schedule, x.today), oldest = addMonths(open, -HISTORY), first = only && only.month < oldest ? only.month : oldest;
     const rows = (await c.query(
-      `select t.*, k.name as category, (case when t.original_currency = $2::currency_code then t.original_amount else t.converted_sgd_amount / fx_on($2::currency_code, t.txn_date) end)::numeric(14,2) as amt
+      `select t.*, k.name as category, (case when t.transfer_account_id = $1 and t.received_currency = $2::currency_code then t.received_amount when t.original_currency = $2::currency_code then t.original_amount else t.converted_sgd_amount / fx_on($2::currency_code, t.txn_date) end)::numeric(14,2) as amt
        from transactions t left join categories k on k.id = t.category_id where (t.account_id = $1 or t.transfer_account_id = $1) and not t.is_installment_parent and t.txn_date <= $3 and (t.txn_date > $4 or t.bill_month >= $5) order by t.txn_date desc, t.created_at desc`,
       [card.id, card.currency, x.today, cutOff(schedule, addMonths(first, -1)), first])).rows;
     const items = new Map<string, BillItem[]>(), pays = new Map<string, Bill['payments']>(), put = <T>(m: Map<string, T[]>, k: string, v: T) => { m.set(k, [...(m.get(k) ?? []), v]); };

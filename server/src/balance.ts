@@ -7,9 +7,9 @@ import { AppError, round2 } from './util.ts';
  */
 export async function matchBalance(c: Db, accountId: string, date: string, target: number, since?: string) {
   const { rows: [a] } = await c.query(
-    `select a.opening_balance, a.balance_as_of, coalesce((select sum(m.sgn * case when m.original_currency = a.currency then m.original_amount else m.converted_sgd_amount / fx_on(a.currency, m.txn_date) end) from (
-        select t.*, case when type = 'income' then 1 else -1 end as sgn from transactions t where account_id = a.id
-        union all select t.*, 1 from transactions t where transfer_account_id = a.id) m
+    `select a.opening_balance, a.balance_as_of, coalesce((select sum(m.sgn * case when m.arriving and m.received_currency = a.currency then m.received_amount when m.original_currency = a.currency then m.original_amount else m.converted_sgd_amount / fx_on(a.currency, m.txn_date) end) from (
+        select t.*, case when type = 'income' then 1 else -1 end as sgn, false as arriving from transactions t where account_id = a.id
+        union all select t.*, 1, true from transactions t where transfer_account_id = a.id) m
       where m.status = 'posted' and not m.is_installment_parent and m.txn_date <= $2 and not ($3::date is not null and m.txn_date > $3 and m.type <> 'transfer' and not m.bill_confirmed)), 0)::numeric(14,2) as moves
      from accounts a where a.id = $1 for update of a`, [accountId, date, since ?? null]);
   if (!a) throw new AppError(404, 'Account not found.');

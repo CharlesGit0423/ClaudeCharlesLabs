@@ -27,12 +27,13 @@ export function Dialog({ title, onClose, children }: { title: string; onClose: (
   return <dialog ref={ref} onClose={onClose} onClick={(e) => e.target === ref.current && ref.current.close()} aria-label={title}><div className="sheet"><header><h2>{title}</h2><button className="ghost" onClick={() => ref.current?.close()}>Close</button></header>{children}</div></dialog>;
 }
 
-export type Field = { k: string; label: string; type?: 'text' | 'number' | 'date' | 'select' | 'check' | 'email' | 'password' | 'multi' | 'area'; opts?: [string, string][] | { group: string; items: [string, string][] }[]; hint?: string; optional?: boolean; def?: any; show?: (v: any) => boolean; attrs?: Record<string, any> };
+export type Field = { k: string; label: string | ((v: any) => string); type?: 'text' | 'number' | 'date' | 'select' | 'check' | 'email' | 'password' | 'multi' | 'area'; opts?: [string, string][] | { group: string; items: [string, string][] }[]; hint?: string | ((v: any) => string); /** Other values to change when this one does. */ on?: (v: any) => any; optional?: boolean; def?: any; show?: (v: any) => boolean; attrs?: Record<string, any> };
 /** Small form engine: numbers are sent as numbers, blank optional fields as null. */
 export function Form({ fields, initial = {}, submit, onSubmit, extra }: { fields: Field[]; initial?: any; submit: string; onSubmit: (v: any) => Promise<unknown>; extra?: (v: any, set: (p: any) => void) => ReactNode }) {
   const [v, set] = useState<any>(() => Object.fromEntries(fields.map((f) => [f.k, initial[f.k] ?? f.def ?? (f.type === 'check' ? false : f.type === 'multi' ? [] : '')])));
   const [err, setErr] = useState(''), [busy, setBusy] = useState(false), uid = useId();
-  const up = (p: any) => set((o: any) => ({ ...o, ...p })), shown = fields.filter((f) => !f.show || f.show(v));
+  const up = (p: any) => set((o: any) => { const n = { ...o, ...p }, f = fields.find((f) => f.on && f.k in p); return f ? { ...n, ...f.on!(n) } : n; }), text = (s: any) => typeof s === 'function' ? s(v) as string : s as string;
+  const shown = fields.filter((f) => !f.show || f.show(v)).map((f) => ({ ...f, label: text(f.label), hint: f.hint && text(f.hint) }));
   const go = async (e: FormEvent) => {
     e.preventDefault(); setErr(''); setBusy(true);
     try { await onSubmit(Object.fromEntries(shown.map((f) => [f.k, f.type === 'number' ? (v[f.k] === '' ? null : Number(v[f.k])) : v[f.k] === '' ? null : v[f.k]]))); } catch (x: any) { setErr(x.message); }
@@ -55,6 +56,8 @@ export function Form({ fields, initial = {}, submit, onSubmit, extra }: { fields
 export const Options = ({ opts }: { opts: NonNullable<Field['opts']> }) => <>{opts.map((o) => Array.isArray(o) ? <option key={o[0]} value={o[0]}>{o[1]}</option> : <optgroup key={o.group} label={o.group}>{o.items.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</optgroup>)}</>;
 /** Hidden categories are left out, except `keep`, the one a record already uses. */
 export const catOpts = (cats: any[] = [], /** Blank: spending and income, not transfers. */ kind?: string, keep?: string | null) => { const m = new Map<string, [string, string][]>(); for (const c of cats) if ((kind ? c.kind === kind : c.kind !== 'transfer') && (!c.archived || c.id === keep)) m.set(c.group_name, [...(m.get(c.group_name) ?? []), [c.id, c.name]]); return [...m].map(([group, items]) => ({ group, items })); };
+/** Rates are quoted the usual way round, such as 1 SGD = 3.18 MYR, whichever way the money goes. */
+export const quote = (from: string, to: string) => { const o = ['USD', 'SGD', 'MYR'], fwd = o.indexOf(from) < o.indexOf(to); return { base: fwd ? from : to, other: fwd ? to : from, land: (a: number, r: number) => +(fwd ? a * r : a / r).toFixed(2), rate: (a: number, got: number) => +(fwd ? got / a : a / got).toFixed(4) }; };
 export const CUR: [string, string][] = [['SGD', 'SGD'], ['MYR', 'MYR'], ['USD', 'USD']];
 /** "UOB One ••8765" */
 export const acctName = (a: any) => a.last4 ? `${a.name} ••${a.last4}` : a.name;
