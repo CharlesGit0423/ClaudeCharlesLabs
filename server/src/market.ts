@@ -43,27 +43,44 @@ let adapter: MarketDataAdapter | null = config.marketData === 'yahoo' ? yahoo : 
 export const setMarketAdapter = (a: MarketDataAdapter | null) => { adapter = a; lastTry.clear(); };
 const lastTry = new Map<string, number>();
 
-/** SGD value of 1 unit of `base` on `date` (or the last trading day before it), cached daily. */
+/** SGD value of 1 unit of `base` on `date`, or on the last day before it that has a rate. Market rates serve for 10 days, ones typed under Settings until a newer rate exists. */
 export async function fxToSgd(base: string, date: string): Promise<{ rate: number; date: string }> {
   if (base === 'SGD') return { rate: 1, date };
-  const cached = async (days: number) => (await asSystem((c) => c.query(
-    `select rate_to_sgd as rate, rate_date as date from fx_rate_cache where base = $1 and rate_date <= $2::date and rate_date >= $2::date - $3::int order by rate_date desc limit 1`, [base, date, days]))).rows[0];
-  const exact = await cached(0);
-  if (exact) return exact;
+  const saved = async () => (await asSystem((c) => c.query(
+    `select rate_to_sgd as rate, rate_date as date, source from fx_rate_cache where base = $1 and rate_date <= $2::date and (rate_date >= $2::date - 10 or source = 'manual') order by rate_date desc limit 1`, [base, date]))).rows[0];
+  const hit = await saved();
+  if (hit?.date === date && hit.source !== 'manual') return { rate: hit.rate, date: hit.date };
   const key = `${base}:${date}`;
   if (adapter && Date.now() - (lastTry.get(key) ?? 0) > 3600e3) {
     lastTry.set(key, Date.now());
     try {
       const pts = await adapter.fxToSgd(base as 'MYR', addDays(date, -7), date);
+      // A market rate takes over from a typed one for the same day.
       await asSystem(async (c) => {
-        for (const p of pts) await c.query(`insert into fx_rate_cache (base, rate_date, rate_to_sgd, source) values ($1,$2,$3,$4) on conflict do nothing`, [base, p.date, p.value.toFixed(8), adapter!.name]);
+        for (const p of pts) await c.query(`insert into fx_rate_cache (base, rate_date, rate_to_sgd, source) values ($1,$2,$3,$4) on conflict (base, rate_date) do update set rate_to_sgd = excluded.rate_to_sgd, source = excluded.source, fetched_at = now() where fx_rate_cache.source = 'manual'`, [base, p.date, p.value.toFixed(8), adapter!.name]);
       });
     } catch (e) { console.warn(`FX lookup failed: ${(e as Error).message}`); }
   }
-  const near = await cached(10);
-  if (near) return near;
-  throw new AppError(422, `No ${base}/SGD rate is available for ${date}. Enter the SGD amount or rate yourself.`, 'fx_unavailable');
+  const near = await saved();
+  if (near) return { rate: near.rate, date: near.date };
+  throw new AppError(422, `No ${base}/SGD rate is available for ${date}. The household admin can add one under Settings, Exchange rates.`, 'fx_unavailable');
 }
+
+/** The rate in use for each currency, and every rate typed by hand. */
+export const listRates = (today: string) => asSystem(async (c) => ({
+  current: (await c.query(`select distinct on (base) base, rate_to_sgd as rate, rate_date as date, source = 'manual' as manual from fx_rate_cache where rate_date <= $1::date order by base, rate_date desc`, [today])).rows,
+  manual: (await c.query(`select id, base, rate_to_sgd as rate, rate_date as date from fx_rate_cache where source = 'manual' order by rate_date desc, base limit 50`)).rows,
+}));
+const USUAL = { MYR: .3, USD: 1.3 };
+export const saveRate = (base: 'MYR' | 'USD', date: string, rate: number) => asSystem(async (c) => {
+  if (rate > USUAL[base] * 2 || rate < USUAL[base] / 2) throw new AppError(422, 'That rate looks wrong. Check that it is the right way round.');
+  // Rates are not tied to a household, so one must not set them for another.
+  if ((await c.query('select 1 from households limit 2')).rowCount! > 1) throw new AppError(403, 'Rates cannot be typed in when several households share this app.');
+  const r = await c.query(`insert into fx_rate_cache (base, rate_date, rate_to_sgd, source) values ($1,$2,$3,'manual') on conflict (base, rate_date) do update set rate_to_sgd = excluded.rate_to_sgd, fetched_at = now() where fx_rate_cache.source = 'manual' returning id`, [base, date, rate.toFixed(8)]);
+  if (!r.rowCount) throw new AppError(409, 'There is already a market rate for that day, so yours is not needed. To record what your bank gave you, enter it on the entry itself.');
+  return { ok: true };
+});
+export const deleteRate = (id: string) => asSystem(async (c) => { if (!(await c.query(`delete from fx_rate_cache where id = $1 and source = 'manual'`, [id])).rowCount) throw new AppError(404, 'Not found.'); return { ok: true }; });
 
 export async function refreshStockPrices() {
   if (!adapter) return;

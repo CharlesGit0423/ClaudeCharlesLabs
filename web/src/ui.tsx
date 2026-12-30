@@ -60,6 +60,8 @@ export const catOpts = (cats: any[] = [], /** Blank: spending and income, not tr
 export const quote = (from: string, to: string) => { const o = ['USD', 'SGD', 'MYR'], fwd = o.indexOf(from) < o.indexOf(to); return { base: fwd ? from : to, other: fwd ? to : from, land: (a: number, r: number) => +(fwd ? a * r : a / r).toFixed(2), rate: (a: number, got: number) => +(fwd ? got / a : a / got).toFixed(4) }; };
 export const CUR: [string, string][] = [['SGD', 'SGD'], ['MYR', 'MYR'], ['USD', 'USD']];
 /** "UOB One ••8765" */
+/** Accounts and cards as two groups, closed ones last. */
+export const acctGroups = (list: any[] = []) => ([['Accounts', false], ['Credit cards', true]] as const).map(([group, card]) => ({ group, items: list.filter((a) => (a.kind === 'credit_card') === card).sort((a, b) => Number(!!a.archived) - Number(!!b.archived)).map((a) => [a.id, acctName(a) + (a.archived ? ' (closed)' : '')] as [string, string]) })).filter((g) => g.items.length);
 export const acctName = (a: any) => a.last4 ? `${a.name} ••${a.last4}` : a.name;
 export const PAY: [string, string][] = [['card', 'Card'], ['giro', 'GIRO'], ['transfer', 'Online transfer (PayNow, FAST)'], ['cash', 'Cash'], ['cheque', 'Cheque'], ['other', 'Other']];
 export const payName = (m?: string | null) => PAY.find((p) => p[0] === m)?.[1].replace(/ \(.*/, '');

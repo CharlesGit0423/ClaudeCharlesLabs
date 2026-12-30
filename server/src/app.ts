@@ -19,7 +19,7 @@ import { forecast, loadBaseline, outlook, project, scenarioEvents } from './fore
 import { matchBalance } from './balance.ts';
 import { commitImport, rollbackImport, stageStatement } from './imports.ts';
 import { advancePolicy, autoResolveReminders, cancelPlan, classifierData, classify, convertToPlan, createTransaction, Currency, DateStr, learnMerchant, Money, parseQuickAdd, PayMethod, landing, resolveFx, resolveTransaction, TxnInput, typeAndCategory, Vis } from './ledger.ts';
-import { fxToSgd } from './market.ts';
+import { deleteRate, fxToSgd, listRates, saveRate } from './market.ts';
 import { runRecurring } from './recurring.ts';
 import { commitments, educationPlan } from './protection.ts';
 import { auditPolicies, challenge } from './advisor.ts';
@@ -196,16 +196,24 @@ async function api(app: FastifyInstance) {
 
     // ── Transactions ──
     r.get('/transactions', async (req) => {
-      const q = z.object({ status: z.enum(['posted', 'pending_review']).optional(), month: DateStr.optional(), q: z.string().max(100).optional(), account: Id.optional(), offset: z.coerce.number().int().min(0).default(0) }).parse(req.query);
+      const q = z.object({ status: z.enum(['posted', 'pending_review']).optional(), month: DateStr.optional(), q: z.string().max(100).optional(), account: Id.optional(), kind: z.enum(['account', 'card']).optional(), offset: z.coerce.number().int().min(0).default(0) }).parse(req.query);
       return asReader(req.ctx, async (c) => withBills(c, (await c.query(
         `select t.*, k.name as category, k.group_name, a.name || coalesce(' ••' || a.last4, '') as account, b.name || coalesce(' ••' || b.last4, '') as transfer_account, b.currency as transfer_currency, u.display_name as owner, p.months as plan_months
          from transactions t left join categories k on k.id = t.category_id left join accounts a on a.id = t.account_id left join accounts b on b.id = t.transfer_account_id join users u on u.id = t.owner_id left join installment_plans p on p.id = t.installment_plan_id
          where ($1::text is null or t.status = $1) and ($2::date is null or date_trunc('month', t.txn_date) = date_trunc('month', $2::date)) and ($3::text is null or strpos(lower(t.description), lower($3)) > 0) and ($4::uuid is null or t.account_id = $4 or t.transfer_account_id = $4)
-         order by t.status, t.txn_date desc, t.created_at desc limit 200 offset $5`, [q.status ?? null, q.month ?? null, q.q || null, q.account ?? null, q.offset])).rows as any[]));
+           and ($6::text is null or (a.kind = 'credit_card') = ($6 = 'card') or (b.kind = 'credit_card') = ($6 = 'card'))
+         order by t.status, t.txn_date desc, t.created_at desc limit 200 offset $5`, [q.status ?? null, q.month ?? null, q.q || null, q.account ?? null, q.offset, q.kind ?? null])).rows as any[]));
     });
     r.post('/transactions', async (req) => { const b = TxnInput.parse(req.body), fx = await resolveTransaction(req.ctx, b); return asUser(req.ctx, (c) => createTransaction(c, req.ctx, b, fx)); });
     /** Market rate for one unit of `from`, in `to`. */
     r.get('/fx', async (req) => { const q = z.object({ from: Currency, to: Currency, date: DateStr }).parse(req.query), a = await fxToSgd(q.from, q.date), b = await fxToSgd(q.to, q.date); return { rate: a.rate / b.rate, date: a.date < b.date ? a.date : b.date }; });
+    r.get('/v1/fx/rates', async (req) => listRates(req.ctx.today));
+    r.post('/v1/fx/rates', async (req) => {
+      await requireAdmin(req); const b = z.object({ currency: z.enum(['MYR', 'USD']), date: DateStr, rate_to_sgd: z.number().positive() }).parse(req.body);
+      if (b.date > req.ctx.today) throw new AppError(422, 'The date cannot be in the future.');
+      return saveRate(b.currency, b.date, b.rate_to_sgd);
+    });
+    r.delete('/v1/fx/rates/:id', async (req) => { await requireAdmin(req); return deleteRate(z.object({ id: Id }).parse(req.params).id); });
     r.patch('/transactions/:id', async (req) => {
       const { id } = Params.parse(req.params);
       const b = TxnInput.omit({ id: true, origin: true, salary: true }).extend({ status: z.literal('posted'), irregular: z.boolean(), type: z.enum(['expense', 'income', 'transfer']), currency: Currency }).partial().parse(req.body);
