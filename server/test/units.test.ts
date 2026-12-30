@@ -1,6 +1,7 @@
 import { bankBook, cardBill, type Move } from './statements.ts';
 import PDFDocument from 'pdfkit';
 import { describe, expect, it } from 'vitest';
+import { explain } from '../src/llm.ts';
 import { aliases, readAmount } from '../src/advisor.ts';
 import { compile, planByRules } from '../src/copilot.ts';
 import { ageOn } from '../src/insurance.ts';
@@ -203,4 +204,5 @@ describe('advisers', () => {
     expect(h).toBe('M2 and M1 hold P1 [number], weight'); expect(a.hide('due 2027-03-01, card 4111-1111-1111-1111')).toBe('due 2027-03-01, card [number]'); expect(a.show('M2 should keep P1, not P9')).toBe('Wei Ling should keep AIA Wei plan, not P9');
   });
   it('works out ages on and around a birthday', () => { expect(ageOn('2016-05-10', '2026-05-09')).toBe(9); expect(ageOn('2016-05-10', '2026-05-10')).toBe(10); expect(ageOn('2016-05-10', '2026-04-30')).toBe(9); expect(ageOn(null, '2026-05-09')).toBeNull(); });
+  it('says what to do when Claude fails', () => { expect(explain({ status: 401, message: 'invalid x-api-key' })).toMatch(/API key/); expect(explain({ status: 400, message: 'Your credit balance is too low' })).toMatch(/credit/); expect(explain(new Error('Connection error.'))).toMatch(/internet/); });
 });

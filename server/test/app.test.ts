@@ -538,7 +538,8 @@ describe('challenge my plan', () => {
     await account(admin, { name: 'DBS', kind: 'bank', opening_balance: 50000 }); await admin('PATCH', '/settings', { cashFloor: 20000 }); const snap = async () => (await admin('GET', '/export?format=json')).accounts.length + (await admin('GET', '/transactions')).length, n = await snap();
     const say = (proposal: string, c = admin, history: any[] = []) => c('POST', '/v1/ai/challenge', { proposal, history });
     const bad = await say('Spend S$35k on a renovation'); expect(bad).toMatchObject({ verdict: 'does_not_hold_up', source: 'rules', check: { amount: 35000, sgd: 35000 } }); expect(bad.what_could_go_wrong[0]).toMatch(/S\$5,000 below your floor/); expect(await say('Buy a S$5,000 laptop')).toMatchObject({ verdict: 'holds_up_with_changes' });
-    expect(await say('Should I retire at 55 or later?')).toMatchObject({ verdict: 'not_enough_information', check: null }); expect((await say('But it is for safety', admin, [{ proposal: 'Spend S$35k on a renovation', answer: 'No' }])).check.amount).toBe(35000);
+    expect(await say('Should I retire at 55 or later?')).toMatchObject({ verdict: 'not_enough_information', check: null }); const vague = await say('But it is for safety', admin, [{ proposal: 'Spend S$35k on a renovation', answer: 'No' }]); expect(vague).toMatchObject({ check: null, what_could_go_wrong: [], assumptions: [], alternatives: [], questions: [] });
+    expect(await say('Take a personal loan of S$20,000 for 5 years')).toMatchObject({ check: null, summary: expect.stringMatching(/Loans/) });
     expect((await say('Spend S$35k on a renovation', member)).check.lowestBefore.balance).toBe(0); expect(await snap()).toBe(n); await admin('POST', '/v1/ai/challenge', { proposal: 'hi' }, 400);
   });
 });
