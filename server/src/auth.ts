@@ -82,6 +82,7 @@ export default async function authRoutes(app: FastifyInstance) {
       const { rows: [h] } = await c.query('insert into households (name) values ($1) returning id', [b.household]);
       const { rows: [u] } = await c.query(`insert into users (household_id, email, display_name, role, password_hash, timezone) values ($1,$2,$3,'admin',$4,$5) returning id`, [h.id, b.email, b.name, pw, b.timezone]);
       await seedCategories(c, h.id);
+      await c.query(`insert into household_members (household_id, owner_id, user_id, display_name, relationship) values ($1,$2,$2,$3,'self')`, [h.id, u.id, b.name]);
       await startSession(c, reply, u.id);
     });
     return { ok: true };

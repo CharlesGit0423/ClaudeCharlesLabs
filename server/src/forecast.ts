@@ -63,7 +63,7 @@ export async function loadBaseline(c: Db, x: Ctx) {
 
   const rules = await q(`select r.*, coalesce(k.builtin_key, k.name) as cat, k.group_name from recurring_rules r left join categories k on k.id = r.category_id where r.active and r.type <> 'transfer'`);
   const funds = await q('select * from sinking_funds order by due_date');
-  const reminders = await q('select * from reminder_policies where active and recurring_rule_id is null and loan_id is null and expected_amount is not null');
+  const reminders = await q('select r.* from reminder_policies r where active and recurring_rule_id is null and loan_id is null and expected_amount is not null and not exists (select 1 from insurance_policies p where p.id = r.insurance_policy_id and (p.sinking_fund_id is not null or p.recurring_rule_id is not null))');
   const loans = await q('select * from loans');
   for (const r of rules) for (const d of everyOccurrence(r.next_due_date, r.interval_months, until, r.end_date)) add(d, r.name, r.type === 'income' ? r.amount : -r.amount, r.currency, r.type === 'income' ? 'income' : 'bill', r.interval_months > 1, NICE_TO_HAVE.test(r.cat ?? ''));
 

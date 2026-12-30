@@ -440,38 +440,82 @@ describe('loan decisions', () => {
   });
 });
 
-describe('protection', () => {
-  it('measures months of essentials for one income and splits out employer cover', async () => {
-    await account(admin, { name: 'DBS', kind: 'bank', opening_balance: 9000 }); const d = addMonths(monthStart(today), 1);
-    await admin('POST', '/recurring-rules', { name: 'Loan', amount: 2000, category_id: cat('SG Home Loan'), anchor_date: d }); await admin('POST', '/recurring-rules', { name: 'Netflix', amount: 30, category_id: cat('Streaming'), anchor_date: d }); await admin('POST', '/recurring-rules', { name: 'Pay', type: 'income', amount: 5000, category_id: cat('Salary'), anchor_date: d });
-    await admin('POST', '/insurance-policies', { name: 'Group life', policy_type: 'life', sum_assured: 400000, is_employer_tied: true }); await admin('POST', '/insurance-policies', { name: 'Term', policy_type: 'life', sum_assured: 200000 }); await admin('POST', '/insurance-policies', { name: 'Spouse', policy_type: 'life', insured: 'spouse', sum_assured: 900000 });
-    let r = await admin('GET', '/v1/protection/runway'); expect(r).toMatchObject({ months: 4.5, status: 'amber', target: [6, 12], essentialMonthly: 2000, toReachMinimum: 3000, annualIncome: 60000 });
-    expect(r.coverage[0]).toMatchObject({ need: 540000, now: 600000, employerTied: 400000, portable: 200000, gapNow: 0, gapIfJobEnds: 340000 }); expect(r.coverage[1]).toMatchObject({ gapNow: 240000 }); expect(r.hospital).toEqual({ any: false, portable: false });
-    await admin('POST', '/assets', { name: 'MMF', kind: 'fund', quantity: 1, unit_price: 5000, is_liquid: true }); await admin('POST', '/assets', { name: 'ETF', kind: 'fund', quantity: 1, unit_price: 5000 }); r = await admin('GET', '/v1/protection/runway'); expect(r).toMatchObject({ months: 7, status: 'ok' });
-    await admin('PATCH', '/settings', { essentialMonthly: 7000 }); expect(await admin('GET', '/v1/protection/runway')).toMatchObject({ months: 2, status: 'red' });
-    await admin('PATCH', '/settings', { essentialMonthly: null, soleBreadwinner: false }); expect(await admin('GET', '/v1/protection/runway')).toMatchObject({ target: [3, 6], status: 'strong' }); await member('PATCH', '/settings', { cashFloor: 1 }, 403);
+describe('insurance', () => {
+  const next = addMonths(monthStart(today), 1), P = '/v1/insurance/policies', S = 'shared_household';
+  const policy = (c: Client, b: any, expect = 200) => c('POST', P, { name: 'Policy', policy_category: 'life_term', ...b }, expect), summary = (c = admin) => c('GET', '/v1/insurance/summary'), audit = (c = admin, b: any = {}) => c('POST', '/v1/insurance/advisor/audit', b);
+  const person = (relationship: string, display_name: string, b = {}) => admin('POST', '/household-members', { relationship, display_name, ...b }), codes = (r: any) => r.findings_json.findings.map((f: any) => f.code.split(':')[0]);
+  const living = async () => { await account(admin, { name: 'DBS', kind: 'bank', opening_balance: 9000 }); await admin('POST', '/recurring-rules', { name: 'Loan', amount: 2000, category_id: cat('SG Home Loan'), anchor_date: next }); await admin('POST', '/recurring-rules', { name: 'Netflix', amount: 30, category_id: cat('Streaming'), anchor_date: next }); await admin('POST', '/recurring-rules', { name: 'Pay', type: 'income', amount: 5000, category_id: cat('Salary'), anchor_date: next }); };
+  it('measures months of essentials for one income', async () => {
+    await living(); const run = async () => (await summary()).runway;
+    expect(await run()).toMatchObject({ months: 4.5, status: 'amber', target: [6, 12], essentialMonthly: 2000, toReachMinimum: 3000, annualIncome: 60000 });
+    await admin('POST', '/assets', { name: 'MMF', kind: 'fund', quantity: 1, unit_price: 5000, is_liquid: true }); await admin('POST', '/assets', { name: 'ETF', kind: 'fund', quantity: 1, unit_price: 5000 }); expect(await run()).toMatchObject({ months: 7, status: 'ok' });
+    await admin('PATCH', '/settings', { essentialMonthly: 7000 }); expect(await run()).toMatchObject({ months: 2, status: 'red' });
+    await admin('PATCH', '/settings', { essentialMonthly: null, soleBreadwinner: false }); expect(await run()).toMatchObject({ target: [3, 6], status: 'strong' }); await member('PATCH', '/settings', { cashFloor: 1 }, 403);
   });
-  it('reminds 30, 14 and 0 days before a renewal and rolls the policy date forward', async () => {
-    const p = await admin('POST', '/insurance-policies', { name: 'Shield', policy_type: 'hospital', renewal_date: day(14), renewal_premium: 900 }), get = async () => (await admin('GET', '/reminder-policies')).filter((r: any) => r.insurance_policy_id === p.id);
-    const [r] = await get(); expect(r).toMatchObject({ lead_days: [30, 14, 0], next_due_date: day(14), expected_amount: 900, visibility: 'shared_household' });
-    const seen: string[] = []; await runReminders(new Date(`${today}T09:00:00+08:00`), async (_c, _u, m) => { seen.push(m.title); }); expect(seen).toContain('Shield: renewal is due in 14 days');
-    await admin('POST', `/reminder-policies/${r.id}/paid`); expect((await admin('GET', '/insurance-policies'))[0].renewal_date).toBe(addMonths(day(14), 12));
-    await admin('PATCH', `/insurance-policies/${p.id}`, { name: 'Shield Plus' }); expect((await get())[0]).toMatchObject({ next_due_date: addMonths(day(14), 12), title: 'Shield Plus: renewal' });
-    await admin('PATCH', `/insurance-policies/${p.id}`, { renewal_date: null }); expect(await get()).toEqual([]);
+  it('keeps MediSave and employer premiums out of cash, but still reminds about them', async () => {
+    await living(); const bills = async () => (await admin('GET', '/v1/forecast/12m')).months.reduce((a: number, m: any) => a + m.bills, 0), before = await bills(), burn = (await summary()).runway.essentialMonthly;
+    await policy(admin, { name: 'Shield', policy_category: 'medishield_ip', payment_rail: 'cpf_medisave', premium_amount: 900, renewal_date: day(40) }); await policy(admin, { name: 'Group life', policy_category: 'employer_group', benefit: 'life', sum_assured: 4e5, premium_amount: 300, renewal_date: day(40) });
+    expect(await bills()).toBe(before); expect((await summary()).runway.essentialMonthly).toBe(burn); expect(await admin('GET', '/sinking-funds')).toEqual([]);
+    const s = await summary(); expect(s.premiums).toMatchObject({ cash: 0, medisave: 900, employer: 300, household: 900 }); expect(s.policies.find((p: any) => p.name === 'Group life')).toMatchObject({ is_employer_covered: true, is_portable: false, payment_rail: 'employer_covered' });
+    const r = await admin('GET', '/reminder-policies'); expect(r.map((x: any) => [x.title, x.expected_amount])).toEqual(expect.arrayContaining([['Shield: renewal', null], ['Group life: renewal', null]]));
+    // A plan paid partly in cash counts only the cash, once.
+    await policy(admin, { name: 'Private plan', policy_category: 'medishield_ip', payment_rail: 'cpf_medisave', premium_amount: 1000, cash_portion: 400, renewal_date: day(40) }); expect(await bills()).toBe(before + 400); expect((await summary()).premiums).toMatchObject({ cash: 400, medisave: 1500 });
+    await policy(admin, { premium_amount: 100, cash_portion: 200 }, 422); await policy(admin, { policy_category: 'employer_group' }, 422);
   });
-  it('shows a spouse the emergency page without anything private', async () => {
-    const S = 'shared_household'; await account(admin, { name: 'Joint', kind: 'bank', visibility: S, opening_balance: 123456, last4: '1111' }); const secret = await account(admin, { name: 'SecretWallet', kind: 'bank', opening_balance: 98765 });
-    const note = await admin('POST', '/emergency-vault-items', { kind: 'will', title: 'Will', instructions: 'In the safe' }); await admin('POST', '/emergency-vault-items', { kind: 'other', title: 'SecretNote', visibility: 'private' });
-    await admin('POST', '/insurance-policies', { name: 'Term', policy_type: 'life', policy_number: 'P1', sum_assured: 1 }); await admin('POST', '/insurance-policies', { name: 'SecretPolicy', policy_type: 'life', visibility: 'private' });
-    await admin('POST', '/recurring-rules', { name: 'Mortgage', amount: 10, category_id: cat('SG Home Loan'), anchor_date: day(3), visibility: S, account_id: secret.id }); await admin('POST', '/recurring-rules', { name: 'SecretBill', amount: 10, category_id: cat('Gym'), anchor_date: day(3) });
-    const e = await member('GET', '/v1/protection/emergency'), text = JSON.stringify(e); expect(text).not.toMatch(/Secret|98765|123456/); expect(e.items.map((i: any) => i.title)).toEqual(['Will']); expect(e.policies[0].policy_number).toBe('P1'); expect(e.bills.map((b: any) => b.name)).toEqual(['Mortgage']); expect(e.accounts[0].last4).toBe('1111');
-    for (const path of ['/emergency-vault-items', '/insurance-policies', '/v1/protection/runway']) expect(JSON.stringify(await member('GET', path))).not.toMatch(/Secret/);
-    await member('PATCH', `/emergency-vault-items/${note.id}`, { title: 'x' }, 403); await member('DELETE', `/emergency-vault-items/${note.id}`, undefined, 404);
-    const mine = await admin('GET', '/v1/protection/emergency'); expect(JSON.stringify(mine)).not.toMatch(/"(name|title)":"Secret/); expect(mine.hidden).toMatchObject({ accounts: 1, insurance_policies: 1, emergency_vault_items: 1, recurring_rules: 1 });
+  it('sets money aside for yearly premiums, counts them once, and rolls both dates forward', async () => {
+    await living(); const total = async () => (await admin('GET', '/v1/forecast/12m')).months.reduce((a: number, m: any) => a + m.bills, 0), before = await total();
+    const p = await policy(admin, { name: 'Term', policy_category: 'life_term', sum_assured: 5e5, premium_amount: 1200, renewal_date: day(14) }), fund = async () => (await admin('GET', '/sinking-funds'))[0], rem = async () => (await admin('GET', '/reminder-policies')).find((r: any) => r.insurance_policy_id === p.id);
+    expect(await fund()).toMatchObject({ name: 'Term', target_amount: 1200, due_date: day(14), cadence_months: 12 }); expect(await rem()).toMatchObject({ lead_days: [30, 14, 0], next_due_date: day(14), expected_amount: 1200, visibility: S });
+    // One year ahead there is a second premium only if it still falls inside the forecast.
+    expect([before + 1200, before + 2400]).toContain(await total());
+    const seen: string[] = []; await runReminders(new Date(`${today}T09:00:00+08:00`), async (_c, _u, m) => { seen.push(m.title); }); expect(seen).toContain('Term: renewal is due in 14 days');
+    await admin('PATCH', `/sinking-funds/${(await fund()).id}`, { saved_amount: 1250 }); await admin('POST', `/reminder-policies/${(await rem()).id}/paid`);
+    expect((await admin('GET', P))[0].renewal_date).toBe(addMonths(day(14), 12)); expect(await fund()).toMatchObject({ due_date: addMonths(day(14), 12), saved_amount: 50 });
+    await admin('PATCH', `${P}/${p.id}`, { name: 'Term Plus', premium_amount: 1500 }); expect(await fund()).toMatchObject({ name: 'Term Plus', target_amount: 1500 }); expect(await rem()).toMatchObject({ next_due_date: addMonths(day(14), 12), title: 'Term Plus: renewal' });
+    await admin('PATCH', `${P}/${p.id}`, { renewal_date: null }); expect(await rem()).toBeUndefined(); expect(await fund()).toBeUndefined();
+    // Linking by hand, and a premium that is already a recurring bill.
+    await admin('PATCH', `${P}/${p.id}`, { renewal_date: day(50), set_aside: false }); expect(await fund()).toBeUndefined(); await admin('POST', `${P}/${p.id}/link-sinking-fund`); expect(await fund()).toMatchObject({ target_amount: 1500 });
+    const rule = await admin('POST', '/recurring-rules', { name: 'Tokio premium', amount: 1500, category_id: cat('Insurance'), anchor_date: day(50), interval_months: 12 }); await admin('PATCH', `${P}/${p.id}`, { recurring_rule_id: rule.id }); expect(await fund()).toBeUndefined(); expect(await total()).toBe(before + 1500);
+    await admin('POST', `${P}/${p.id}/link-sinking-fund`, undefined, 422); await admin('DELETE', `${P}/${p.id}`); expect(await rem()).toBeUndefined();
+  });
+  it('adds MYR and SGD premiums together at one recorded rate, and filters the list', async () => {
+    await seedMyr(); const wife = await person('spouse', 'Mei', { residency_country: 'MY' });
+    await policy(admin, { name: 'MY life', member_id: wife.id, country: 'MY', currency: 'MYR', policy_category: 'life_whole', payment_rail: 'cash_myr', premium_amount: 100, billing_frequency: 'monthly', savings_portion: 40, cash_value: 10000 }); await policy(admin, { name: 'SG shield', policy_category: 'medishield_ip', payment_rail: 'cpf_medisave', premium_amount: 500 });
+    expect((await summary()).premiums).toMatchObject({ cash: 360, medisave: 500, household: 860, savings: 144, protection: 716, cashValue: 3000 }); expect((await admin('GET', '/wealth')).netWorth.items.find((i: any) => i.group === 'Insurance cash value')).toMatchObject({ sgd: 3000 });
+    const names = async (q: string) => (await admin('GET', `${P}?${q}`)).map((p: any) => p.name); expect(await names(`member_id=${wife.id}`)).toEqual(['MY life']); expect(await names('country=SG')).toEqual(['SG shield']); expect(await names('payment_rail=cash')).toEqual(['MY life']); expect(await names('payment_rail=cpf_medisave')).toEqual(['SG shield']); await admin('GET', `${P}?country=XX`, undefined, 400);
+    const r = await audit(); expect(r.assumptions_json).toMatchObject({ fx_to_sgd: { MYR: 0.3 }, as_of: today }); await asSystem((c) => c.query('update fx_rate_cache set rate_to_sgd = 0.5')); expect((await admin('GET', '/v1/insurance/advisor/reviews'))[0].findings_json.premiums.cash).toBe(360); expect((await audit()).findings_json.premiums.cash).toBe(600);
+  });
+  it('challenges both too little and too much, and what happens if the job ends', async () => {
+    await living(); const kid = await person('child', 'Wei', { date_of_birth: addMonths(today, -120) });
+    await policy(admin, { name: 'Group life', policy_category: 'employer_group', benefit: 'life', sum_assured: 900000 }); await policy(admin, { name: 'Kid whole life', member_id: kid.id, policy_category: 'life_whole', sum_assured: 200000, premium_amount: 3000, savings_portion: 2500 });
+    for (const name of ['IP One', 'IP Two']) await policy(admin, { name, member_id: kid.id, policy_category: 'medishield_ip', hospital_tier: 'private', payment_rail: 'cpf_medisave', premium_amount: 300 });
+    await admin('POST', '/loans', { name: 'Home', kind: 'mortgage', outstanding: 500000, annual_rate_pct: 3, monthly_payment: 2000, remaining_months: 300, visibility: S });
+    const out = await audit(admin, { exclude_employer_cover: true }), kept = await audit(admin, { exclude_employer_cover: false, max_premium_pct_of_income: 1 });
+    expect(out.overall_verdict).toBe('UNDER_INSURED_GAP'); expect(codes(out)).toEqual(expect.arrayContaining(['life', 'ci', 'child_life', 'double', 'employer', 'disability'])); const life = (r: any) => r.findings_json.findings.find((f: any) => f.code.startsWith('life')); expect(life(out).verdict).toBe('UNDER_INSURED_GAP'); expect(life(kept).verdict).toBe('ADEQUATE');
+    expect(out.findings_json.sizing.life).toMatchObject({ all: 900000, own: 0, counted: 0 }); expect(kept.findings_json.findings.find((f: any) => f.code === 'premium_share').verdict).toBe('OVER_INSURED_TRIM_CANDIDATE');
+    for (const f of out.findings_json.findings) expect(f.tradeoff && f.next && f.title).toBeTruthy(); expect(out.findings_json).toMatchObject({ source: 'rules', challenges: [] });
+  });
+  it('keeps private cover, people and reviews to their owner and the admin', async () => {
+    const secret = await person('child', 'SecretChild', { visibility: 'private' }); await policy(admin, { name: 'Shared term', policy_number: 'P1' }); const hid = await policy(admin, { name: 'SecretPolicy', member_id: secret.id, visibility: 'private', policy_category: 'life_term', sum_assured: 7e6 }); await audit();
+    for (const path of ['/v1/insurance/summary', P, '/household-members', '/v1/insurance/advisor/reviews', '/export?format=json']) expect(JSON.stringify(await member('GET', path))).not.toMatch(/Secret/);
+    expect(await member('GET', '/v1/insurance/advisor/reviews')).toEqual([]); expect(JSON.stringify(await audit(member))).not.toMatch(/Secret/); await member('PATCH', `${P}/${hid.id}`, { name: 'x' }, 404); await policy(member, { member_id: secret.id }, 422); await member('POST', `${P}/${hid.id}/link-sinking-fund`, undefined, 404);
+    const own = await policy(member, { name: 'MemberOwn', visibility: 'private' }); expect((await admin('GET', P)).map((p: any) => p.name)).toContain('MemberOwn'); await admin('PATCH', `${P}/${own.id}`, { name: 'x' }, 404);
+    await admin('POST', '/household-members', { relationship: 'self', display_name: 'Two' }, 409);
+    for (const gone of ['/v1/protection/emergency', '/v1/protection/runway', '/emergency-vault-items']) await admin('GET', gone, undefined, 404);
   });
   it('plans an education goal', async () => {
     await admin('POST', '/education-goals', { child: 'Mei', milestone: 'University', cost_today: 12000, needed_by: addMonths(today, 12), cost_growth_pct: 0, return_pct: 0 });
     expect((await admin('GET', '/v1/education/plan')).goals[0].plan).toMatchObject({ monthly: 1000, monthsLeft: 12, futureCost: 12000 });
+  });
+});
+
+describe('challenge my plan', () => {
+  it('tests a plan against the forecast without changing anything', async () => {
+    await account(admin, { name: 'DBS', kind: 'bank', opening_balance: 50000 }); await admin('PATCH', '/settings', { cashFloor: 20000 }); const snap = async () => (await admin('GET', '/export?format=json')).accounts.length + (await admin('GET', '/transactions')).length, n = await snap();
+    const say = (proposal: string, c = admin, history: any[] = []) => c('POST', '/v1/ai/challenge', { proposal, history });
+    const bad = await say('Spend S$35k on a renovation'); expect(bad).toMatchObject({ verdict: 'does_not_hold_up', source: 'rules', check: { amount: 35000, sgd: 35000 } }); expect(bad.what_could_go_wrong[0]).toMatch(/S\$5,000 below your floor/); expect(await say('Buy a S$5,000 laptop')).toMatchObject({ verdict: 'holds_up_with_changes' });
+    expect(await say('Should I retire at 55 or later?')).toMatchObject({ verdict: 'not_enough_information', check: null }); expect((await say('But it is for safety', admin, [{ proposal: 'Spend S$35k on a renovation', answer: 'No' }])).check.amount).toBe(35000);
+    expect((await say('Spend S$35k on a renovation', member)).check.lowestBefore.balance).toBe(0); expect(await snap()).toBe(n); await admin('POST', '/v1/ai/challenge', { proposal: 'hi' }, 400);
   });
 });
 

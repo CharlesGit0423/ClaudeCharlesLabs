@@ -21,7 +21,10 @@ import { commitImport, rollbackImport, stageStatement } from './imports.ts';
 import { advancePolicy, autoResolveReminders, cancelPlan, classifierData, classify, convertToPlan, createTransaction, Currency, DateStr, learnMerchant, Money, parseQuickAdd, PayMethod, landing, resolveFx, resolveTransaction, TxnInput, typeAndCategory, Vis } from './ledger.ts';
 import { fxToSgd } from './market.ts';
 import { runRecurring } from './recurring.ts';
-import { commitments, educationPlan, emergency, runway } from './protection.ts';
+import { commitments, educationPlan } from './protection.ts';
+import { auditPolicies, challenge } from './advisor.ts';
+import { afterPolicy, beforePolicy, CASH_RAILS, CATEGORIES, FREQ, linkFund, loadInsurance, RAILS, rollup } from './insurance.ts';
+import { llmEnabled } from './llm.ts';
 import { linkAction, markPaid, snooze, validPushEndpoint } from './reminders.ts';
 import { addMonths, AppError, merchantKey, monthsBetween, monthStart, nextOccurrence, round2 } from './util.ts';
 import { arbitrage, instalment, loanAdvice, netWorth, propertyReport, settings } from './wealth.ts';
@@ -33,7 +36,8 @@ const months = z.number().int().min(1).max(60);
 const Text = (n: number) => z.string().trim().max(n).nullable();
 
 /** Tables edited through the generic CRUD routes. Keys are column names, so schemas double as the column allow-list. */
-const CRUD: Record<string, { schema: z.ZodObject; order: string }> = {
+const Country = z.enum(['SG', 'MY']);
+const CRUD: Record<string, { schema: z.ZodObject; order: string; path?: string; filters?: z.ZodObject }> = {
   accounts: { order: 'created_at', schema: z.object({ name: Name, kind: z.enum(['bank', 'cash', 'credit_card', 'deposit', 'ewallet']), currency: Currency, last4: z.string().regex(/^\d{4}$/, 'Enter the last 4 digits only').nullable(), opening_balance: Money, statement_day: z.number().int().min(1).max(31).nullable(), due_day: z.number().int().min(1).max(31).nullable(), visibility: Vis, archived: z.boolean() }).partial() },
   assets: { order: 'kind, name', schema: z.object({ name: Name, kind: z.enum(['stock', 'cpf_oa', 'cpf_sa', 'cpf_ma', 'fund', 'other']), symbol: z.string().trim().toUpperCase().regex(/^[A-Z0-9.\-]{1,15}$/).nullable(), quantity: z.number().min(0), unit_cost: z.number().min(0).nullable(), unit_price: z.number().min(0), price_date: DateStr, is_liquid: z.boolean(), currency: Currency, visibility: Vis }).partial() },
   properties: { order: 'created_at', schema: z.object({ name: Name, country: z.enum(['SG', 'MY']), currency: Currency, usage: z.enum(['own_stay', 'rental']), purchase_price: Pos.nullable(), purchase_date: DateStr.nullable(), market_value: Pos, valued_on: DateStr, completion_date: DateStr.nullable(), unpaid_balance: Pos, expected_growth_pct: z.number().min(-50).max(50).nullable(), imputed_monthly_rent: Pos, selling_cost_pct: z.number().min(0).max(50), exit_tax_amount: Pos, visibility: Vis }).partial() },
@@ -41,8 +45,12 @@ const CRUD: Record<string, { schema: z.ZodObject; order: string }> = {
   sinking_funds: { order: 'due_date', schema: z.object({ name: Name, category_id: Id.nullable(), currency: Currency, target_amount: Money.positive(), saved_amount: Pos, due_date: DateStr, cadence_months: months, auto_contribute: z.boolean(), visibility: Vis }).partial() },
   recurring_rules: { order: 'next_due_date', schema: z.object({ name: Name, type: z.enum(['expense', 'income', 'transfer']), posting_mode: z.enum(['auto', 'review']), account_id: Id.nullable(), transfer_account_id: Id.nullable(), category_id: Id.nullable(), property_id: Id.nullable(), sinking_fund_id: Id.nullable(), amount: Money.positive(), currency: Currency, interval_months: months, anchor_date: DateStr, end_date: DateStr.nullable(), active: z.boolean(), payment_method: PayMethod.nullable(), visibility: Vis, merchant_text: z.string().max(100) }).partial() },
   reminder_policies: { order: 'next_due_date', schema: z.object({ title: Name, recurring_rule_id: Id.nullable(), account_id: Id.nullable(), payment_method: PayMethod.nullable(), category_id: Id.nullable(), expected_amount: Money.positive().nullable(), currency: Currency, next_due_date: DateStr, interval_months: months.nullable(), lead_days: z.array(z.number().int().min(0).max(120)).min(1).max(8), channels: z.array(z.enum(['email', 'web_push'])).min(1), overdue_escalation: z.boolean(), active: z.boolean(), visibility: Vis }).partial() },
-  insurance_policies: { order: 'policy_type, name', schema: z.object({ name: Name, policy_type: z.enum(['life', 'critical_illness', 'hospital', 'mortgage', 'other']), insured: z.enum(['main_earner', 'spouse', 'child', 'other']), insurer: Text(120), policy_number: Text(80), sum_assured: Pos, currency: Currency, is_employer_tied: z.boolean(), renewal_date: DateStr.nullable(), renewal_months: months, renewal_premium: Money.positive().nullable(), nominee_notes: Text(2000), visibility: Vis }).partial() },
-  emergency_vault_items: { order: 'kind, title', schema: z.object({ kind: z.enum(['first_steps', 'bank', 'lender', 'insurance', 'property', 'will', 'contact', 'other']), title: Name, reference: Text(200), contact: Text(300), instructions: Text(4000), visibility: Vis }).partial() },
+  household_members: { order: `array_position(array['self','spouse','child','other'], relationship), date_of_birth nulls last, display_name`, schema: z.object({ display_name: z.string().trim().min(1).max(80), relationship: z.enum(['self', 'spouse', 'child', 'other']), residency_country: Country, date_of_birth: DateStr.nullable(), user_id: Id.nullable(), visibility: Vis }).partial() },
+  insurance_policies: {
+    order: 'policy_category, name', path: '/v1/insurance/policies', filters: z.object({ member_id: Id, country: Country, payment_rail: z.enum([...RAILS, 'cash', 'employer']) }).partial(),
+    schema: z.object({ name: Name, member_id: Id, country: Country, policy_category: z.enum(CATEGORIES), benefit: z.enum(['life', 'critical_illness', 'hospital', 'disability', 'other']).nullable(), insurer: Text(120), policy_number: Text(80), sum_assured: Pos, currency: Currency, premium_amount: Money.positive().nullable(), billing_frequency: z.enum(Object.keys(FREQ) as (keyof typeof FREQ)[]), payment_rail: z.enum(RAILS), cash_portion: Pos.nullable(), savings_portion: Pos.nullable(), cash_value: Pos,
+      hospital_tier: z.enum(['basic', 'ward_b1', 'ward_a', 'private', 'rider']).nullable(), medisave_limit: Pos.nullable(), coverage_notes: Text(2000), is_portable: z.boolean(), shared_with_family: z.boolean(), recurring_rule_id: Id.nullable(), renewal_date: DateStr.nullable(), nominee_notes: Text(2000), visibility: Vis, set_aside: z.boolean() }).partial(),
+  },
   education_goals: { order: 'needed_by', schema: z.object({ child: z.string().trim().min(1).max(80), milestone: Name, currency: Currency, cost_today: Money.positive(), saved_amount: Pos, needed_by: DateStr, cost_growth_pct: z.number().min(0).max(20), return_pct: z.number().min(0).max(20), visibility: Vis }).partial() },
 };
 /** What you type into the loan checks. Saved comparisons keep only this, and are worked out again when opened. */
@@ -88,6 +96,7 @@ async function beforeSave(c: Db, x: Ctx, table: string, b: any, old?: any) {
     // Turning a paused rule back on must not back-fill the months it was paused.
     if (b.active === true && old && !old.active && old.next_due_date < x.today && !b.next_due_date) b.next_due_date = nextOccurrence(old.anchor_date, b.interval_months ?? old.interval_months, x.today);
   }
+  if (table === 'insurance_policies') await beforePolicy(c, x, b, old);
   if (table === 'reminder_policies' && b.next_due_date) { b.anchor_date = b.next_due_date; b.snoozed_until = null; }
 }
 async function afterSave(c: Db, x: Ctx, table: string, r: any, b: any, old?: any) {
@@ -97,13 +106,7 @@ async function afterSave(c: Db, x: Ctx, table: string, r: any, b: any, old?: any
     // An account and its history share one privacy setting, so balances agree for everyone who can see it.
     await c.query('update transactions set visibility = $2 where account_id = $1 and owner_id = $3', [r.id, b.visibility, x.userId]);
   }
-  if (table === 'insurance_policies') {
-    if (!r.renewal_date) await c.query('delete from reminder_policies where insurance_policy_id = $1', [r.id]);
-    else await c.query(`insert into reminder_policies (household_id, owner_id, visibility, title, insurance_policy_id, next_due_date, anchor_date, interval_months, lead_days, expected_amount, currency) values ($1,$2,$3,$4,$5,$6,$6,$7,'{30,14,0}',$8,$9)
-      on conflict (insurance_policy_id) do update set title = excluded.title, visibility = excluded.visibility, interval_months = excluded.interval_months, expected_amount = excluded.expected_amount, currency = excluded.currency, active = true,
-        anchor_date = case when reminder_policies.next_due_date = excluded.next_due_date then reminder_policies.anchor_date else excluded.anchor_date end, next_due_date = excluded.next_due_date`,
-      [x.householdId, r.owner_id === x.userId ? r.owner_id : x.userId, r.visibility, `${r.name}: renewal`, r.id, r.renewal_date, r.renewal_months, r.renewal_premium, r.currency]);
-  }
+  if (table === 'insurance_policies') await afterPolicy(c, x, r, b, old);
   if (table === 'loans') {
     if (r.lock_in_end && r.lock_in_end >= x.today) await c.query(`insert into reminder_policies (household_id, owner_id, visibility, title, loan_id, next_due_date, anchor_date, lead_days, overdue_escalation) values ($1,$2,$3,$4,$5,$6,$6,'{90,30,7}',false)
       on conflict (loan_id) do update set next_due_date = excluded.next_due_date, anchor_date = excluded.anchor_date, title = excluded.title, active = true`, [x.householdId, r.owner_id === x.userId ? r.owner_id : x.userId, r.visibility, `${r.name}: lock-in ends`, r.id, r.lock_in_end]);
@@ -117,7 +120,7 @@ const csvCell = (v: unknown) => {
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
 export const toCsv = (rows: any[]) => rows.length ? [Object.keys(rows[0]).join(','), ...rows.map((r) => Object.values(r).map(csvCell).join(','))].join('\r\n') : '';
-const EXPORT = ['accounts', 'card_bills', 'categories', 'transactions', 'salary_records', 'recurring_rules', 'installment_plans', 'sinking_funds', 'reminder_policies', 'properties', 'property_valuation_history', 'loans', 'assets', 'insurance_policies', 'emergency_vault_items', 'education_goals', 'loan_comparisons', 'merchant_mappings', 'statement_imports', 'monthly_health_snapshots', 'fx_rate_cache'];
+const EXPORT = ['accounts', 'card_bills', 'categories', 'transactions', 'salary_records', 'recurring_rules', 'installment_plans', 'sinking_funds', 'reminder_policies', 'properties', 'property_valuation_history', 'loans', 'assets', 'household_members', 'insurance_policies', 'insurance_adequacy_reviews', 'emergency_vault_items', 'education_goals', 'loan_comparisons', 'merchant_mappings', 'statement_imports', 'monthly_health_snapshots', 'fx_rate_cache'];
 
 async function api(app: FastifyInstance) {
   await app.register(authRoutes);
@@ -128,8 +131,11 @@ async function api(app: FastifyInstance) {
     r.addHook('preHandler', requireUnlocked);
 
     for (const [table, def] of Object.entries(CRUD)) {
-      const path = `/${table.replace(/_/g, '-')}`;
-      r.get(path, async (req) => asReader(req.ctx, async (c) => (await c.query(`select * from ${table} order by ${def.order}`)).rows));
+      const path = def.path ?? `/${table.replace(/_/g, '-')}`;
+      r.get(path, async (req) => {
+        const f = Object.entries((def.filters ?? z.object({})).parse(req.query)), rail = (v: unknown) => v === 'cash' ? CASH_RAILS : v === 'employer' ? ['employer_covered'] : [v];
+        return asReader(req.ctx, async (c) => (await c.query(`select * from ${table} ${f.length ? `where ${f.map(([k], i) => `${k}::text = any($${i + 1})`).join(' and ')}` : ''} order by ${def.order}`, f.map(([, v]) => rail(v)))).rows);
+      });
       r.post(path, async (req) => {
         const b: any = def.schema.parse(req.body);
         const row = await asUser(req.ctx, async (c) => {
@@ -159,8 +165,9 @@ async function api(app: FastifyInstance) {
         return row;
       });
       r.delete(`${path}/:id`, async (req) => asUser(req.ctx, async (c) => {
-        const x = await c.query(`delete from ${table} where id = $1`, [Params.parse(req.params).id]);
+        const x = await c.query(`delete from ${table} where id = $1 returning *`, [Params.parse(req.params).id]);
         if (!x.rowCount) throw new AppError(404, 'Not found, or you cannot delete it.');
+        if (table === 'insurance_policies') await c.query('delete from sinking_funds where id = $1', [x.rows[0].sinking_fund_id]);
         return { ok: true };
       }));
     }
@@ -339,11 +346,11 @@ async function api(app: FastifyInstance) {
     }));
     r.post('/arbitrage', async (req) => arbitrage(z.object({ amount: Money.positive(), months: z.number().int().min(1).max(480), ratePct: Pct, rateType: z.enum(['flat', 'reducing']), fees: Pos.default(0), yieldPct: z.number().min(-100).max(100), taxPct: Pct.default(0) }).parse(req.body)));
     r.patch('/settings', { preHandler: requireAdmin }, async (req) => {
-      const b = z.object({ opportunityCostPct: Pct, myrDriftPct: z.number().min(-20).max(20), sora3mPct: Pct, oprPct: Pct, cashFloor: Pos, maxFixedPct: z.number().min(10).max(100), soleBreadwinner: z.boolean(), essentialMonthly: Money.positive().nullable(), annualIncome: Money.positive().nullable(), lifeMultiple: z.number().min(0).max(30), ciMultiple: z.number().min(0).max(30) }).partial().parse(req.body);
+      const b = z.object({ opportunityCostPct: Pct, myrDriftPct: z.number().min(-20).max(20), sora3mPct: Pct, oprPct: Pct, cashFloor: Pos, maxFixedPct: z.number().min(10).max(100), soleBreadwinner: z.boolean(), essentialMonthly: Money.positive().nullable(), annualIncome: Money.positive().nullable(), lifeMultiple: z.number().min(0).max(30), ciMultiple: z.number().min(0).max(30), independentAge: z.number().int().min(10).max(40), replacementYears: z.number().int().min(0).max(50), maxPremiumPct: z.number().min(1).max(100) }).partial().parse(req.body);
       return asUser(req.ctx, async (c) => (await c.query('update households set settings = settings || $1::jsonb where id = app_household() returning settings', [b])).rows[0].settings);
     });
 
-    // ── Forecast, loan decisions, protection ──
+    // ── Forecast, loan decisions, insurance ──
     r.get('/v1/forecast/12m', async (req) => asReader(req.ctx, (c) => forecast(c, req.ctx)));
     /** "Can I afford this?" Works on a copy of the projection and saves nothing. */
     r.post('/v1/forecast/simulate', async (req) => {
@@ -372,8 +379,18 @@ async function api(app: FastifyInstance) {
       });
     });
     r.delete('/v1/loans/comparisons/:id', async (req) => asUser(req.ctx, async (c) => { const d = await c.query('delete from loan_comparisons where id = $1', [Params.parse(req.params).id]); if (!d.rowCount) throw new AppError(404, 'Not found, or you cannot delete it.'); return { ok: true }; }));
-    r.get('/v1/protection/runway', async (req) => asReader(req.ctx, (c) => runway(c, req.ctx)));
-    r.get('/v1/protection/emergency', async (req) => asUser(req.ctx, (c) => emergency(c, req.ctx)));
+    r.get('/v1/insurance/summary', async (req) => asReader(req.ctx, async (c) => {
+      const d = await loadInsurance(c, req.ctx), { rows: [last] } = await c.query('select * from insurance_adequacy_reviews where owner_id = app_user() order by generated_at desc limit 1');
+      const { settings, ...runway } = d.run;
+      return { members: d.members, policies: d.policies, premiums: rollup(d.policies, d.sgd), runway, settings, last: last ?? null, ai: llmEnabled(), ratesNow: { MYR: d.sgd(1, 'MYR'), USD: d.sgd(1, 'USD') } };
+    }));
+    r.post('/v1/insurance/advisor/audit', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req) => auditPolicies(req.ctx, z.object({ exclude_employer_cover: z.boolean().default(true), max_premium_pct_of_income: z.number().min(1).max(100).optional() }).parse(req.body ?? {})));
+    r.get('/v1/insurance/advisor/reviews', async (req) => asUser(req.ctx, async (c) => (await c.query('select * from insurance_adequacy_reviews order by generated_at desc limit 20')).rows));
+    r.post('/v1/insurance/policies/:id/link-sinking-fund', async (req) => asUser(req.ctx, async (c) => {
+      const { rows: [p] } = await c.query('select * from insurance_policies where id = $1', [Params.parse(req.params).id]); if (!p) throw new AppError(404, 'Policy not found.');
+      if (p.owner_id !== req.ctx.userId && req.ctx.role !== 'admin') throw new AppError(403, 'You can view this but not change it.');
+      return linkFund(c, req.ctx, p);
+    }));
     r.get('/v1/education/plan', async (req) => asReader(req.ctx, async (c) => {
       const goals = (await c.query('select * from education_goals order by needed_by')).rows.map((g) => ({ ...g, plan: educationPlan(g, monthsBetween(req.ctx.today, g.needed_by)) })), m0 = monthStart(req.ctx.today);
       const spend = (await c.query(`select l.category, round(sum(l.amount_sgd) / 3, 2) as monthly from v_ledger l where l.type = 'expense' and l.category_group = 'Kid Spending' and l.txn_date >= $1 and l.txn_date < $2 group by 1 order by 2 desc`, [addMonths(m0, -3), m0])).rows;
@@ -391,6 +408,9 @@ async function api(app: FastifyInstance) {
 
     // ── Copilot, audit, export ──
     r.post('/v1/ai/query', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req) => ask(req.ctx, z.object({ question: z.string().trim().min(2).max(500) }).parse(req.body).question));
+    /** Argues against a plan instead of looking something up. Changes nothing except your own question history. */
+    r.post('/v1/ai/challenge', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req) => challenge(req.ctx, z.object({ proposal: z.string().trim().min(10, 'Describe the plan in a sentence or two.').max(2000), history: z.array(z.object({ proposal: z.string().max(2000), answer: z.string().max(3000) })).max(4).default([]) }).parse(req.body)));
+    r.get('/v1/ai/status', async () => ({ ai: llmEnabled() }));
     r.get('/audit', async (req) => asReader(req.ctx, async (c) => (await c.query('select l.*, u.display_name as actor from audit_logs l left join users u on u.id = l.actor_id order by at desc limit 100')).rows));
     r.get('/export', async (req, reply) => {
       const q = z.object({ format: z.enum(['json', 'csv']).default('json'), table: z.enum(EXPORT as [string, ...string[]]).default('transactions') }).parse(req.query);

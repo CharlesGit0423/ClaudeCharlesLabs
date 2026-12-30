@@ -75,8 +75,8 @@ export function growthFromHistory(h: { valued_on: string; market_value: number }
 }
 
 export const DEFAULTS = { opportunityCostPct: 4, myrDriftPct: 0, sora3mPct: undefined as number | undefined, oprPct: undefined as number | undefined,
-  // Forecast and protection
-  cashFloor: 0, maxFixedPct: 60, soleBreadwinner: true, essentialMonthly: null as number | null, annualIncome: null as number | null, lifeMultiple: 9, ciMultiple: 4 };
+  // Forecast and insurance
+  cashFloor: 0, maxFixedPct: 60, soleBreadwinner: true, essentialMonthly: null as number | null, annualIncome: null as number | null, lifeMultiple: 9, ciMultiple: 4, independentAge: 23, replacementYears: 10, maxPremiumPct: 15 };
 export async function settings(c: Db) { return { ...DEFAULTS, ...(await c.query('select settings from households')).rows[0]?.settings } as typeof DEFAULTS; }
 
 export async function propertyReport(c: Db, today: string) {
@@ -121,6 +121,7 @@ export async function netWorth(c: Db, today: string) {
   for (const a of (await c.query('select * from v_account_balances where not archived')).rows)
     a.balance >= 0 ? add('asset', 'Cash & deposits', a.name, a.balance, a.currency) : add('liability', a.kind === 'credit_card' ? 'Credit cards' : 'Overdrafts', a.name, -a.balance, a.currency);
   for (const a of (await c.query('select * from assets')).rows) add('asset', a.kind.startsWith('cpf') ? 'CPF' : a.kind === 'stock' || a.kind === 'fund' ? 'Investments' : 'Other', a.name, a.quantity * a.unit_price, a.currency);
+  for (const p of (await c.query('select name, cash_value, currency from insurance_policies where cash_value > 0')).rows) add('asset', 'Insurance cash value', p.name, p.cash_value, p.currency);
   for (const p of (await c.query('select * from properties')).rows) { add('asset', 'Property', p.name, p.market_value, p.currency); add('liability', 'Still to pay developers', p.name, p.unpaid_balance, p.currency); }
   for (const l of (await c.query('select * from loans')).rows) add('liability', l.kind === 'mortgage' ? 'Mortgages' : 'Other loans', l.name, loanBalanceNow(l, today), l.currency);
   for (const p of (await c.query('select * from v_installments where remaining > 0')).rows) items.push({ side: 'liability', group: 'Installments', name: p.description, amount: p.remaining, currency: p.currency, sgd: round2(p.remaining * p.fx_rate_to_sgd) });
