@@ -42,6 +42,10 @@ export const asUser = <T>(x: Ctx, fn: (c: Db) => Promise<T>) =>
 export const asReader = <T>(x: Ctx, fn: (c: Db) => Promise<T>) =>
   tx(async (c) => { await setCtx(c, x); await readAll(c); await c.query('set local role fwc_app'); }, fn);
 
+/** What the AI advisers may read: the same records as asReader, in a transaction that cannot write. */
+export const asAdvisor = <T>(x: Ctx, fn: (c: Db) => Promise<T>) =>
+  tx(async (c) => { await setCtx(c, x); await readAll(c); await c.query('set local role fwc_app'); await c.query('set transaction read only'); }, fn);
+
 /** Read-only variant for the AI Copilot: SELECT-only role, read-only transaction, short timeout. */
 export const asCopilot = <T>(x: Ctx, fn: (c: Db) => Promise<T>) =>
   tx(async (c) => {

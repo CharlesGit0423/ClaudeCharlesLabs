@@ -49,7 +49,7 @@ Do not put PostgreSQL's data folder in OneDrive or another synced folder; syncin
 | `MARKET_DATA` | `yahoo` (default) or `none` |
 | `TRUST_PROXY` | `true` behind a reverse proxy, so rate limits see real addresses |
 
-**With a Claude key**, unknown merchants are classified, unusual PDF layouts are read, and the Copilot understands freer questions. Merchant text, statement text (long numbers masked) and your questions are then sent to Anthropic; the default model, Claude Opus 5.6, requires 30-day data retention. Query results are never sent. Without a key, built-in rules do these jobs.
+**With a Claude key**, unknown merchants are classified, unusual PDF layouts are read, and the Copilot understands freer questions. Merchant text, statement text (long numbers masked) and your questions are then sent to Anthropic; the default model, Claude Opus 5.6, requires 30-day data retention. Look-up results are never sent; the insurance check and Challenge my plan do send a summary of your figures (see below). Without a key, built-in rules do these jobs.
 
 ## Deploy
 
@@ -67,7 +67,7 @@ Do not put PostgreSQL's data folder in OneDrive or another synced folder; syncin
 - `server/src/imports.ts`: statement matching, commit and rollback. `ledger.ts`: money rules. `reminders.ts`, `recurring.ts`: idempotent hourly jobs. `wealth.ts`: loan and ROE formulas. `copilot.ts`: turns a question into a fixed plan, then parameterised SQL under a SELECT-only role.
 - `web/src`: React PWA. Offline it only captures new spending; your figures are never stored on the device.
 
-## Forecast, card bills, loans and protection
+## Forecast, card bills, loans and insurance
 
 - **Forecast** is month-end cash for this month and the next 12: cash now, plus regular income, minus each bill in the month it is due, minus average everyday spending. It warns below your cash floor. "Can I afford this?" never saves anything.
 - **Statement PDFs** are read without AI. Bank PDFs use the running balance to tell money in from money out. Files holding several cards or accounts are split by account number, and every import is checked against the bank's closing balance. A card bill also sets its dates and amount to pay. Scanned PDFs cannot be read.
@@ -76,8 +76,12 @@ Do not put PostgreSQL's data folder in OneDrive or another synced folder; syncin
 - **Transfers between currencies** take the exchange rate or the amount that arrived. Left blank, the arriving amount is estimated at that day's market rate, and importing the receiving bank's statement replaces it with the real one.
 - **Card bills** groups purchases by each card's cut-off date and shows how much to pay and by when. Set the usual days once; any single month can have its own dates. A purchase the bank settled after the cut-off can be moved to the next bill: enter the bank's total and the app looks for the purchases that explain the difference, or import the bank's bill and it lists exactly what was left out. Moving a purchase never changes its date or your monthly spending.
 - **Loan checks** judge personal loans on EIR with all fees, never the flat rate. Refinancing shows the payment change and the true saving separately.
-- **Protection** shows months of essentials covered, insurance gaps with and without employer cover, and education goals. Targets are editable under Assumptions; they are guides, not advice.
-- **In an emergency** shows only records shared with the household, so private accounts must be shared to appear. Never store passwords or PINs in it.
+- **Insurance** records each policy, who it covers and how the premium is paid. Only the cash part of a premium touches the forecast and emergency buffer; MediSave and employer premiums still show in totals and reminders. Half-yearly and yearly premiums get a sinking fund.
+- **The insurance check** looks for gaps and for cover you may be overpaying for, and can test what is left if the job ends. Rules decide the verdict, so the same records give the same answer. With `ANTHROPIC_API_KEY` set, Claude adds its own challenge. It is a starting point, not advice: confirm changes with the insurer or a licensed adviser.
+- **Ask > Challenge my plan** argues against a plan using your own figures, and you can answer back. Without a key it only runs built-in checks.
+- **What the AI is sent:** the insurance check and Challenge my plan send a summary of your figures (totals, forecast, spending by category, loans, bills, goals and policy details, including your notes on cover). Family names, policy names and policy numbers are left out or replaced with codes. A name spelled differently from your records is not caught. Neither feature can change your records.
+- **Education goals** are under Plans.
+- The old Protection and In an emergency pages were removed. Emergency notes already saved stay in the database and in **Settings > Everything (JSON)**.
 
 ## Test
 

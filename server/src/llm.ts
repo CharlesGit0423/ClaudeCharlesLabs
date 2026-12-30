@@ -26,5 +26,21 @@ export async function askJson<T extends z.ZodType>(schema: T, system: string, us
     return null;
   }
 }
+/** For judgement rather than extraction: thinks harder and can take a few minutes. Null if there is no key or it fails, like askJson. */
+export async function askDeep<T extends z.ZodType>(schema: T, system: string, user: string): Promise<z.infer<T> | null> {
+  if (!client) return null;
+  try {
+    const r = await client.messages.stream({
+      model: config.anthropicModel, max_tokens: 32000, system,
+      messages: [{ role: 'user', content: user }],
+      output_config: { format: zodOutputFormat(schema), effort: 'high' },
+    }, { timeout: 300_000, maxRetries: 1 }).finalMessage();
+    if (r.stop_reason !== 'end_turn' || !r.parsed_output) throw new Error(`stopped: ${r.stop_reason}`);
+    return r.parsed_output as z.infer<T>;
+  } catch (e) {
+    console.warn('Claude request failed, using built-in rules:', (e as Error).message.slice(0, 200));
+    return null;
+  }
+}
 /** Mask card/account-length digit runs before text leaves the server. */
 export const redact = (s: string) => s.replace(/\b\d(?:[ -]?\d){7,18}\b/g, '[number]');

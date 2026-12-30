@@ -1,7 +1,9 @@
 import { bankBook, cardBill, type Move } from './statements.ts';
 import PDFDocument from 'pdfkit';
 import { describe, expect, it } from 'vitest';
+import { aliases, readAmount } from '../src/advisor.ts';
 import { compile, planByRules } from '../src/copilot.ts';
+import { ageOn } from '../src/insurance.ts';
 import { compareRefinance, eirOfFlows, loanCost, prepay, schedule } from '../src/decisions.ts';
 import { project } from '../src/forecast.ts';
 import { billFor, cutOff, dueDate, likelyLate, type Schedule } from '../src/bills.ts';
@@ -189,4 +191,16 @@ describe('card bills', () => {
     const i = (id: string, date: string, amount: number) => ({ id, date, amount }), all = [i('a', '2026-12-20', 30), i('b', '2026-12-24', 30), i('c', '2026-12-25', 12.35), i('d', '2026-12-22', 17.65), i('r', '2026-12-25', -5)];
     expect(likelyLate(all, 30).map((x) => x.id)).toEqual(['b']); expect(likelyLate(all, 42.35).map((x) => x.id).sort()).toEqual(['b', 'c']); expect(likelyLate(all, 9.99)).toEqual([]); expect(likelyLate(all, 0)).toEqual([]);
   });
+});
+
+describe('advisers', () => {
+  it('reads the amount in a proposal and ignores ages, years and terms', () => {
+    expect(readAmount('Spend S$35,000 in 2027 over 24 months')).toEqual({ amount: 35000, currency: 'SGD', monthly: false }); expect(readAmount('put RM1.5k a month into a fund')).toEqual({ amount: 1500, currency: 'MYR', monthly: true });
+    expect(readAmount('buy a condo for 1.2m')).toMatchObject({ amount: 1.2e6 }); expect(readAmount('retire at 55 in 2040')).toBeNull(); expect(readAmount('pay 3.5% for 20 months')).toBeNull();
+  });
+  it('hides names and numbers from the AI and puts them back', () => {
+    const a = aliases([{ display_name: 'Wei' }, { display_name: 'Wei Ling' }], [{ name: 'AIA Wei plan' }]); const h = a.hide('Wei Ling and wei hold AIA Wei plan 1234567890, weight');
+    expect(h).toBe('M2 and M1 hold P1 [number], weight'); expect(a.hide('due 2027-03-01, card 4111-1111-1111-1111')).toBe('due 2027-03-01, card [number]'); expect(a.show('M2 should keep P1, not P9')).toBe('Wei Ling should keep AIA Wei plan, not P9');
+  });
+  it('works out ages on and around a birthday', () => { expect(ageOn('2016-05-10', '2026-05-09')).toBe(9); expect(ageOn('2016-05-10', '2026-05-10')).toBe(10); expect(ageOn('2016-05-10', '2026-04-30')).toBe(9); expect(ageOn(null, '2026-05-09')).toBeNull(); });
 });

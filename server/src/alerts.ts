@@ -51,7 +51,7 @@ export async function currentAlerts(c: Db, x: Ctx): Promise<Alert[]> {
   }
   if (hasData) {
     const r = await runway(c, x, l);
-    if (r.status === 'red' || r.status === 'amber') out.push({ key: `runway:${r.status}:${monthStart(x.today)}`, level: r.status === 'red' ? 'bad' : 'warn', title: `Emergency buffer covers ${r.months} months`, detail: `The target is at least ${r.target[0]} months of essentials. ${cash(r.toReachMinimum!)} more gets you there.`, link: '/protection' });
+    if (r.status === 'red' || r.status === 'amber') out.push({ key: `runway:${r.status}:${monthStart(x.today)}`, level: r.status === 'red' ? 'bad' : 'warn', title: `Emergency buffer covers ${r.months} months`, detail: `The target is at least ${r.target[0]} months of essentials. ${cash(r.toReachMinimum!)} more gets you there.`, link: '/insurance' });
   }
   out.push(...await hikes(c, x.today), ...await drift(c, x.today));
   const want = (await c.query('select myr_per_sgd from alert_settings where user_id = app_user()')).rows[0]?.myr_per_sgd, r = l.sgd(1, 'MYR'), rate = r > 0 ? Math.round(1e4 / r) / 1e4 : null;
