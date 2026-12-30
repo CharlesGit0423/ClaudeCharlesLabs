@@ -13,12 +13,14 @@ export const day = (n: number) => addDays(today, n);
 let myr = 0.3;
 export const setMyr = (r: number) => { myr = r; };
 
+export const fakeMarket = () => setMarketAdapter({ name: 'fake', quote: async () => ({ date: today, value: 1, currency: 'SGD' }), fxToSgd: async (b, from, to) => { const out = []; for (let d = from; d <= to; d = addDays(d, 1)) out.push({ date: d, value: b === 'MYR' ? myr : 1.3 }); return out; } });
+
 export async function boot() {
   if (!/fwc_test|_test$/.test(process.env.DATABASE_URL!)) throw new Error('Tests wipe the database, so its name must end in _test');
   await migrate();
   await asSystem((c) => c.query('truncate households, fx_rate_cache cascade'));
   myr = 0.3;
-  setMarketAdapter({ name: 'fake', quote: async () => ({ date: today, value: 1, currency: 'SGD' }), fxToSgd: async (b, from, to) => { const out = []; for (let d = from; d <= to; d = addDays(d, 1)) out.push({ date: d, value: b === 'MYR' ? myr : 1.3 }); return out; } });
+  fakeMarket();
   app = await buildApp();
 }
 export type Client = ((method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, body?: any, expect?: number) => Promise<any>) & { cookie: string };

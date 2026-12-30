@@ -42,7 +42,7 @@ export async function landing(x: Ctx, m: { amount: number; currency: string; dat
   if (!to || to === m.currency) return { received: null, receivedCurrency: null };
   if (m.amount < 0) throw new AppError(422, 'Enter a transfer as a positive amount.');
   if (m.receivedAmount) return { received: m.receivedAmount, receivedCurrency: to };
-  await fxToSgd(to, m.date).catch(() => { throw new AppError(422, `No ${to} market rate is available for ${m.date}. Enter the exchange rate or the amount received.`, 'fx_unavailable'); });
+  await fxToSgd(to, m.date).catch(() => { throw new AppError(422, `No ${to} market rate is available for ${m.date}. Enter the exchange rate or the amount received, or add a rate under Settings.`, 'fx_unavailable'); });
   return { received: null, receivedCurrency: null };
 }
 export async function resolveTransaction(x: Ctx, t: TxnInput): Promise<Fx> {

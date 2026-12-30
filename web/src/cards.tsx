@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link, useSearch } from 'wouter';
 import { money, monthName, nice, patch, post, useData } from './api';
-import { acctName, Dialog, Empty, Err, Form, Section, Tag, useAccess, useMe, useToast, type Field } from './ui';
+import { Options, acctName, Dialog, Empty, Err, Form, Section, Tag, useAccess, useMe, useToast, type Field } from './ui';
 
 const STATUS = { open: ['plain', 'Still open'], due: ['warn', 'To pay'], late: ['bad', 'No payment recorded'], paid: ['good', 'Paid'], none: ['plain', 'Nothing to pay'], rolled: ['plain', 'Rest is on the next bill'] } as const;
 const Status = ({ b }: { b: any }) => { const [s, l] = STATUS[b.status as 'open']; return <Tag s={s}>{b.status === 'due' && b.daysToDue <= 7 ? `Due ${b.daysToDue === 0 ? 'today' : b.daysToDue === 1 ? 'tomorrow' : `in ${b.daysToDue} days`}` : l}</Tag>; };
@@ -21,16 +21,16 @@ export function CardBills() {
   return card && month ? <BillPage key={card + month} card={card} month={month} /> : <BillList />;
 }
 function BillList() {
-  const d = useData('/card-bills'), accounts = useData('/accounts'), { mine, tag } = useAccess(), [edit, setEdit] = useState<any>(null), toast = useToast();
+  const d = useData('/card-bills'), accounts = useData('/accounts'), { mine, tag } = useAccess(), [edit, setEdit] = useState<any>(null), [one, setOne] = useState(''), toast = useToast();
   const cards = accounts.data?.filter((a: any) => a.kind === 'credit_card' && !a.archived), todo = cards?.filter((a: any) => !(a.statement_day && a.due_day) && mine(a));
   if (!d.data || !cards) return <><h1>Card bills</h1><Err>{d.error}</Err><p className="muted">Loading…</p></>;
-  const due = owing(d.data);
+  const shown = d.data.filter((k: any) => !one || k.card.id === one), due = owing(shown);
   const row = (k: any, b: any) => <Link className="row" key={b.month} href={href(k.card.id, b.month)}><div className="t">{b.status === 'open' ? b.month > k.open ? 'Next bill' : 'Current bill' : `${monthName(b.month, true)} bill`} <Status b={b} /><small>Cut-off {nice(b.cutOff)} · pay by {nice(b.due, true)}{b.drafts > 0 && ` · ${b.drafts} to confirm`}</small></div><div className="n">{money(b.status === 'due' || b.status === 'late' ? b.remaining : b.toPay, k.card.currency)}{b.status === 'open' && <small>so far</small>}</div></Link>;
-  return <><h1>Card bills</h1>
+  return <><h1>Card bills</h1>{d.data.length > 1 && <div className="filters"><select aria-label="Card" value={one} onChange={(e) => setOne(e.target.value)}><option value="">All cards</option><Options opts={d.data.map((k: any) => [k.card.id, acctName(k.card)])} /></select></div>}
     {!cards.length && <Section title="Start here"><Empty title="No credit cards yet"><Link href="/settings">Add a card under Settings</Link></Empty></Section>}
     {d.data.length > 0 && <Section title="To pay" note="Bills already cut, soonest first. Tap one to see its transactions." action={<Link href="/import">Import a bill</Link>}>{due.length ? <><p className="big">{sum(due)}</p><div className="rows">{due.map((b: any) => <DueRow key={b.card.id + b.month} b={b} tag={tag(b.card)} />)}</div></> : <Empty title="Nothing to pay right now" />}</Section>}
     {todo.length > 0 && <Section title="Set the dates for these cards" note="Import the card’s latest PDF bill and they fill in by themselves, or type them in."><div className="rows">{todo.map((a: any) => <div className="row" key={a.id}><div className="t">{acctName(a)}</div><div className="n"><button onClick={() => setEdit(a)}>Set dates</button></div></div>)}</div></Section>}
-    {d.data.map((k: any) => { const list = [...k.bills].reverse(), now = list.filter((b) => b.month >= k.open), past = list.filter((b) => b.month < k.open); return <Section key={k.card.id} title={acctName(k.card)} note={`Usual cut-off day ${k.card.statement_day}, due day ${k.card.due_day}.`} action={mine(k.card) && <button onClick={() => setEdit(k.card)}>Usual dates</button>}><div className="rows">{[...now, ...past.slice(0, 2)].map((b) => row(k, b))}</div>{past.length > 2 && <details><summary>Earlier bills</summary><div className="rows">{past.slice(2).map((b) => row(k, b))}</div></details>}</Section>; })}
+    {shown.map((k: any) => { const list = [...k.bills].reverse(), now = list.filter((b) => b.month >= k.open), past = list.filter((b) => b.month < k.open); return <Section key={k.card.id} title={acctName(k.card)} note={`Usual cut-off day ${k.card.statement_day}, due day ${k.card.due_day}.`} action={mine(k.card) && <button onClick={() => setEdit(k.card)}>Usual dates</button>}><div className="rows">{[...now, ...past.slice(0, 2)].map((b) => row(k, b))}</div>{past.length > 2 && <details><summary>Earlier bills</summary><div className="rows">{past.slice(2).map((b) => row(k, b))}</div></details>}</Section>; })}
     {edit && <Dialog title={acctName(edit)} onClose={() => setEdit(null)}><Form submit="Save" initial={edit} fields={DAYS} onSubmit={async (v) => { await patch(`/accounts/${edit.id}`, v); setEdit(null); toast('Saved'); d.reload(); accounts.reload(); }} /><p className="muted">This applies to every month. To change one month only, open that bill.</p></Dialog>}</>;
 }
 

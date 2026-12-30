@@ -1,11 +1,12 @@
-import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { setMarketAdapter } from '../src/market.ts';
 import { runAlerts, type Alert } from '../src/alerts.ts';
 import { asReader, asSystem, asUser } from '../src/db.ts';
 import { outbox } from '../src/mail.ts';
 import { runRecurring } from '../src/recurring.ts';
 import { runReminders, type Sender } from '../src/reminders.ts';
 import { addMonths, monthStart } from '../src/util.ts';
-import { app, boot, client, day, dmy, family, PW, setMyr, today, upload, type Client } from './helpers.ts';
+import { fakeMarket, app, boot, client, day, dmy, family, PW, setMyr, today, upload, type Client } from './helpers.ts';
 
 let admin: Client, member: Client, cat: (n: string) => string;
 beforeAll(boot);
@@ -507,6 +508,29 @@ describe('insurance', () => {
     await admin('POST', '/education-goals', { child: 'Mei', milestone: 'University', cost_today: 12000, needed_by: addMonths(today, 12), cost_growth_pct: 0, return_pct: 0 });
     expect((await admin('GET', '/v1/education/plan')).goals[0].plan).toMatchObject({ monthly: 1000, monthsLeft: 12, futureCost: 12000 });
   });
+});
+
+describe('typed exchange rates', () => {
+  afterEach(fakeMarket);
+  const save = (b: any, expect = 200, c = admin) => c('POST', '/v1/fx/rates', { currency: 'MYR', date: day(-30), rate_to_sgd: 0.32, ...b }, expect), spend = (date: string, expect = 200) => admin('POST', '/transactions', { type: 'expense', date, description: 'Lunch', amount: 100, currency: 'MYR', categoryId: cat('Streaming') }, expect);
+  it('fills in when the market has no rate, until the market returns', async () => {
+    setMarketAdapter(null); expect((await spend(today, 422)).error).toMatch(/Settings/);
+    await save({}); await spend(today); await spend(day(-31), 422); const sgd = async () => (await admin('GET', '/transactions')).map((t: any) => t.converted_sgd_amount); expect(await sgd()).toEqual([32]);
+    expect(await admin('GET', '/v1/fx/rates')).toMatchObject({ current: [{ base: 'MYR', rate: 0.32, manual: true }], manual: [{ rate: 0.32, date: day(-30) }] });
+    await save({ rate_to_sgd: 0.31 }); expect((await admin('GET', '/v1/fx/rates')).manual).toHaveLength(1); await save({ date: today, rate_to_sgd: 0.33 });
+    setMarketAdapter({ name: 'fake', quote: async () => ({ date: today, value: 1, currency: 'SGD' }), fxToSgd: async () => [{ date: today, value: 0.3 }] });
+    await spend(today); expect((await sgd()).sort()).toEqual([30, 32]); await save({ date: today }, 409);
+    const [m] = (await admin('GET', '/v1/fx/rates')).manual; await member('DELETE', `/v1/fx/rates/${m.id}`, undefined, 403); await admin('DELETE', `/v1/fx/rates/${m.id}`); expect((await admin('GET', '/v1/fx/rates')).manual).toEqual([]);
+  });
+  it('refuses members, future dates and a rate the wrong way round', async () => { await save({}, 403, member); await save({ date: day(1) }, 422); await save({ rate_to_sgd: 3.2 }, 422); await save({ currency: 'SGD' }, 400); });
+});
+
+it('filters transactions by accounts or cards', async () => {
+  const bank = await account(admin, { name: 'DBS', kind: 'bank' }), card = await account(admin, { name: 'Visa', kind: 'credit_card' }), id = (a: any) => a.id ?? a;
+  const add = (description: string, b: any) => admin('POST', '/transactions', { type: 'expense', date: today, description, amount: 10, currency: 'SGD', categoryId: cat('Streaming'), ...b });
+  await add('Giro', { accountId: id(bank) }); await add('Shop', { accountId: id(card) }); await add('Loose', {}); await add('Pay card', { type: 'transfer', accountId: id(bank), transferAccountId: id(card), categoryId: undefined });
+  const names = async (q: string) => (await admin('GET', `/transactions?${q}`)).map((t: any) => t.description).sort();
+  expect(await names('kind=account')).toEqual(['Giro', 'Pay card']); expect(await names('kind=card')).toEqual(['Pay card', 'Shop']); expect(await names(`account=${id(bank)}`)).toEqual(['Giro', 'Pay card']); expect(await names('')).toHaveLength(4);
 });
 
 describe('challenge my plan', () => {
