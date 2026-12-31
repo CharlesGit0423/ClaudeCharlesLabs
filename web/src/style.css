@@ -40,3 +40,5 @@ textarea{font:inherit;color:inherit;width:100%;min-height:110px;padding:8px 12px
 a.row{color:inherit;text-decoration:none}a.row:hover{background:var(--hover)}
 .finding{display:grid;gap:8px;padding:0 0 14px}.quick form.stack{display:grid;gap:10px}button.row.plain{border-top:0;padding:0;grid-column:1/-1}.filters>label.check{flex:1 1 220px}.filters>button{flex:0 0 auto;align-self:end}
 .month>summary{align-items:center}.month>summary .tag{flex:none}
+.viz path.band{fill:var(--s1);opacity:.16}.viz i.band{background:color-mix(in srgb,var(--s1) 25%,var(--surface))}
+.rates input:not([type=checkbox]){min-width:52px;padding:6px 4px;text-align:center}.rates th,.rates td{padding:8px 4px}.rates th[scope=row]{white-space:normal;color:var(--ink);font-size:.8125rem;min-width:84px}

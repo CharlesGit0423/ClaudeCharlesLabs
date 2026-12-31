@@ -19,6 +19,8 @@ import { forecast, loadBaseline, outlook, project, scenarioEvents } from './fore
 import { matchBalance } from './balance.ts';
 import { commitImport, rollbackImport, stageStatement } from './imports.ts';
 import { advancePolicy, autoResolveReminders, cancelPlan, classifierData, classify, convertToPlan, createTransaction, Currency, DateStr, learnMerchant, Money, parseQuickAdd, PayMethod, landing, resolveFx, resolveTransaction, TxnInput, typeAndCategory, Vis } from './ledger.ts';
+import { assess, CASES, Inputs } from './retirement.ts';
+import { latest, prefill } from './retirement-data.ts';
 import { deleteRate, fxToSgd, listRates, saveRate } from './market.ts';
 import { runRecurring } from './recurring.ts';
 import { commitments, educationPlan } from './protection.ts';
@@ -120,7 +122,7 @@ const csvCell = (v: unknown) => {
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
 export const toCsv = (rows: any[]) => rows.length ? [Object.keys(rows[0]).join(','), ...rows.map((r) => Object.values(r).map(csvCell).join(','))].join('\r\n') : '';
-const EXPORT = ['accounts', 'card_bills', 'categories', 'transactions', 'salary_records', 'recurring_rules', 'installment_plans', 'sinking_funds', 'reminder_policies', 'properties', 'property_valuation_history', 'loans', 'assets', 'household_members', 'insurance_policies', 'insurance_adequacy_reviews', 'emergency_vault_items', 'education_goals', 'loan_comparisons', 'merchant_mappings', 'statement_imports', 'monthly_health_snapshots', 'fx_rate_cache'];
+const EXPORT = ['accounts', 'card_bills', 'categories', 'transactions', 'salary_records', 'recurring_rules', 'installment_plans', 'sinking_funds', 'reminder_policies', 'properties', 'property_valuation_history', 'loans', 'assets', 'household_members', 'insurance_policies', 'insurance_adequacy_reviews', 'emergency_vault_items', 'education_goals', 'retirement_plans', 'loan_comparisons', 'merchant_mappings', 'statement_imports', 'monthly_health_snapshots', 'fx_rate_cache'];
 
 async function api(app: FastifyInstance) {
   await app.register(authRoutes);
@@ -409,6 +411,29 @@ async function api(app: FastifyInstance) {
     r.get('/alerts', async (req) => asReader(req.ctx, async (c) => { const gone = await dismissed(c); return (await currentAlerts(c, req.ctx)).filter((a) => !gone.has(a.key)); }));
     r.post('/alerts/dismiss', async (req) => { const { key } = z.object({ key: z.string().min(1).max(200) }).parse(req.body); return asUser(req.ctx, async (c) => { await c.query('insert into alert_log (user_id, key, dismissed_at) values ($1,$2,now()) on conflict (user_id, key) do update set dismissed_at = now()', [req.ctx.userId, key]); return { ok: true }; }); });
     r.get('/alerts/settings', async (req) => asUser(req.ctx, async (c) => { const { rows: [s] } = await c.query('select notify, myr_per_sgd, (select 1 / fx_on(\'MYR\', current_date)) as rate_now from (select 1) z left join alert_settings on user_id = app_user()'); return { ...s, notify: s.notify ?? true }; }));
+    // ── Retirement ──
+    const PlanId = z.object({ id: Id }), StepsIn = z.object({ name: Name.max(80).optional(), visibility: z.enum(['private', 'shared_household']).optional(), inputs: z.record(z.string(), z.unknown()).default({}) });
+    const ownPlan = async (c: Db, x: Ctx, id: string) => { const p = (await c.query('select * from retirement_plans where id = $1 and owner_id = $2 for update', [id, x.userId])).rows[0]; if (!p) throw new AppError(404, 'Not found.'); return p; };
+    r.get('/v1/retirement/plans', async (req) => asReader(req.ctx, async (c) => (await c.query('select p.*, u.display_name as owner from retirement_plans p join users u on u.id = p.owner_id order by (p.owner_id = $1) desc, p.created_at', [req.ctx.userId])).rows.map((p: any) => ({ ...p, inputs: Inputs.parse(p.inputs) }))));
+    r.post('/v1/retirement/plans', async (req) => asUser(req.ctx, async (c) => {
+      if ((await c.query('select 1 from retirement_plans where owner_id = $1', [req.ctx.userId])).rowCount) throw new AppError(409, 'You already have a plan.');
+      return (await c.query('insert into retirement_plans (household_id, owner_id, inputs, as_of) values ($1,$2,$3,$4) returning *', [req.ctx.householdId, req.ctx.userId, await prefill(c, req.ctx), req.ctx.today])).rows[0];
+    }));
+    /** Saves one or more steps. Steps that are not sent stay as they are. */
+    r.patch('/v1/retirement/plans/:id', async (req) => { const { id } = PlanId.parse(req.params), b = StepsIn.parse(req.body); return asUser(req.ctx, async (c) => { const p = await ownPlan(c, req.ctx, id); return (await c.query('update retirement_plans set inputs = $2, name = $3, visibility = $4 where id = $1 returning *', [id, Inputs.parse({ ...p.inputs, ...b.inputs }), b.name ?? p.name, b.visibility ?? p.visibility])).rows[0]; }); });
+    r.delete('/v1/retirement/plans/:id', async (req) => { const { id } = PlanId.parse(req.params); return asUser(req.ctx, async (c) => { await ownPlan(c, req.ctx, id); await c.query('delete from retirement_plans where id = $1', [id]); return { ok: true }; }); });
+    r.get('/v1/retirement/plans/:id/result', async (req) => {
+      const { id } = PlanId.parse(req.params), o = z.object({ age: z.coerce.number().int().min(0).max(110).optional(), case: z.enum(CASES).optional() }).parse(req.query);
+      return asReader(req.ctx, async (c) => {
+        const p = (await c.query('select * from retirement_plans where id = $1', [id])).rows[0]; if (!p) throw new AppError(404, 'Not found.');
+        const fx = Object.fromEntries((await c.query(`select x as c, fx_on(x::currency_code, $1) r from unnest(array['SGD','MYR','USD']) x`, [req.ctx.today])).rows.map((r: any) => [r.c, r.r]));
+        return assess(Inputs.parse(p.inputs), { today: req.ctx.today, fx }, { age: o.age, kase: o.case, asOf: p.as_of });
+      });
+    });
+    const fresh = async (c: Db, x: Ctx, id: string) => latest(Inputs.parse((await ownPlan(c, x, id)).inputs), await prefill(c, x));
+    r.get('/v1/retirement/plans/:id/latest', async (req) => { const { id } = PlanId.parse(req.params); return asUser(req.ctx, async (c) => ({ changes: (await fresh(c, req.ctx, id)).changes })); });
+    r.post('/v1/retirement/plans/:id/latest', async (req) => { const { id } = PlanId.parse(req.params); return asUser(req.ctx, async (c) => { const n = await fresh(c, req.ctx, id); await c.query('update retirement_plans set inputs = $2, as_of = $3 where id = $1', [id, n.inputs, req.ctx.today]); return { changes: n.changes }; }); });
+
     r.patch('/alerts/settings', async (req) => {
       const b = z.object({ notify: z.boolean(), myr_per_sgd: z.number().min(0.5).max(20).nullable() }).parse(req.body);
       return asUser(req.ctx, async (c) => (await c.query('insert into alert_settings (user_id, notify, myr_per_sgd) values ($1,$2,$3) on conflict (user_id) do update set notify = excluded.notify, myr_per_sgd = excluded.myr_per_sgd returning notify, myr_per_sgd', [req.ctx.userId, b.notify, b.myr_per_sgd])).rows[0]);
