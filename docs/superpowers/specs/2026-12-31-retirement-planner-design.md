@@ -26,7 +26,7 @@ The household wants to know when the main earner can afford to stop working, and
 | Chance of success | Shows market risk best, but is hard to explain and needs the yearly plan first |
 
 ## What the user enters
-Seven steps. Each saves by itself and can be left and resumed. Filled-in values are copies: changing them does not change the original records. "Use my latest figures" shows the differences before replacing anything.
+Eight steps. Each saves by itself and can be left and resumed. Filled-in values are copies: changing them does not change the original records. "Use my latest figures" shows the differences before replacing anything.
 
 | Step | Fields | Filled in from |
 |---|---|---|
@@ -35,8 +35,9 @@ Seven steps. Each saves by itself and can be left and resumed. Filled-in values 
 | 3. Loans | For each loan: payment, months left, share paid from CPF. A rule: loan-free when stopping, or a largest monthly payment | Wealth > Loans |
 | 4. Living | Stages (below), car, trips, hobbies, one-off costs, the home | Spending in the last 12 months |
 | 5. Must-pay | Fixed bills, each marked "stops when I stop work" or "carries on" | Recurring bills |
-| 6. Medical | Regular treatment, premiums, the MediSave share, new cover when the job ends, a reserve never to be spent | Insurance |
-| 7. Money | Pay after CPF, cash, investments, SRS, EPF, CPF, uneven income, trading | Recurring income, balances, Wealth |
+| 6. Medical | Regular treatment, and a reserve never to be spent | Nothing |
+| 7. Insurance | For each policy: how long premiums last, when cover ends, and any payout (below) | Insurance |
+| 8. Money | Pay after CPF, cash, investments, SRS, EPF, CPF, uneven income, trading | Recurring income, balances, Wealth |
 
 Every cost is marked **must-have** or **nice-to-have**.
 
@@ -56,6 +57,31 @@ The user gives a monthly cost for living full-time in each country, in that coun
 - **Trips:** cost of one trip and how many a year.
 - **Slowing down:** nice-to-have spending drops to 70% from age 75. Both numbers can be changed.
 - **Home:** keep it, or downsize in a chosen year and enter the cash released. Rent goes under uneven income.
+
+### Insurance
+Policies come from the Insurance page. The plan adds what matters later in life, for each one:
+
+- **Premiums:** paid for life, until an age, or stopping with the job. The amount, currency and MediSave share are filled in. Hospital premiums rise with medical costs. Other premiums stay level unless the user says they rise.
+- **Cover ends:** never, at an age, or when the job ends.
+- **Replacement cover:** a new premium from the day the job ends, for employer cover the user wants to replace.
+- **Payout,** one of:
+  - *none*
+  - *lump sum* at an age, such as an endowment that matures
+  - *regular income* from one age to another, or for life
+  - *cash in* the policy at an age. Premiums and cover then stop
+  - *on death*
+
+| | Cautious | Expected | Hopeful |
+|---|---|---|---|
+| Lump sum, income or cash-in value | guaranteed only | lower projected figure | higher projected figure |
+
+The insurer's statement or benefit illustration gives these figures. If only the guaranteed amount is entered, it is used in all three cases. Guaranteed starts blank: a surrender value from the Insurance page is not assumed to be guaranteed later.
+
+**Rules against counting too much**
+- A policy's cash value is never spendable money unless the user chooses to cash it in.
+- Cashing in and a later payout from the same policy cannot both be used.
+- Critical illness, hospital and disability payouts are never counted as income. They only arrive with a cost.
+- A death payout is counted only if cover is still running at the main earner's planned age. It goes to the spouse in that year and cannot make an earlier year pass. The yearly table shows it separately.
 
 ### CPF, SRS and EPF
 - **CPF:** the user enters the monthly payout estimated by CPF, and the working age that estimate assumes. Two estimates are better, because stopping earlier lowers the payout. The app draws a straight line between them and uses the nearer one outside them. With one estimate, an earlier stopping age is marked as uncertain.
@@ -80,8 +106,8 @@ Each source has a poor, typical and good year, and a start and end age.
 One function takes the inputs, a case and a stopping age, and returns a row per year. It does not touch the database and gives the same answer each time.
 
 For each year, from today until both adults reach their planned ages:
-1. Add pay (until work stops), spouse income, uneven income, CPF payouts, and SRS and EPF withdrawals.
-2. Subtract must-have costs, nice-to-have costs, loans, children, education, medical and one-offs, each raised by its own price rise.
+1. Add pay (until work stops), spouse income, uneven income, CPF payouts, insurance payouts, and SRS and EPF withdrawals.
+2. Subtract must-have costs, nice-to-have costs, loans, children, education, medical, insurance premiums and one-offs, each raised by its own price rise.
 3. Keep anything left over as cash. The user can choose a share to invest.
 4. Cover any gap from cash, then investments.
 5. If that would go below the medical reserve, the year is **short** by the difference.
@@ -101,7 +127,7 @@ These are cautious starting points chosen for this design, not forecasts. All ca
 | Each year | Cautious | Expected | Hopeful |
 |---|---|---|---|
 | General prices | 3.5% | 2.5% | 2% |
-| Medical costs and premiums | 8% | 6% | 4% |
+| Medical costs and hospital premiums | 8% | 6% | 4% |
 | Education costs | 4% | 3% | 3% |
 | Pay | 1% | 2% | 3% |
 | Investments, including dividends | 3% | 5% | 6.5% |
@@ -124,12 +150,13 @@ Must-have costs only: 62          With trading: 62
 Watch out for
 - Medical cover from your job ends when you stop
 - Your Singapore cover may pay little in Malaysia from stage 2
+- Premiums take 22% of spending from age 75
 
 Year by year                      (open a year for details)
 2041   age 60   in S$38,000   out S$61,000   left S$412,000
 ```
 
-Warnings appear for: cover that ends with the job; cover at each move to another country; children still supported after stopping or moving; loans that outlast work; a CPF estimate that assumes a later age; figures more than 90 days old; and missing pay, dates of birth or spending.
+Warnings appear for: cover that ends with the job; cover at each move to another country; children still supported after stopping or moving; loans that outlast work; life cover that ends while loans or children still depend on it; premiums that carry on after work and take more than 15% of that year's spending; a CPF estimate that assumes a later age; figures more than 90 days old; and missing pay, dates of birth or spending.
 
 Every result says it is an estimate, not licensed advice.
 
@@ -141,7 +168,7 @@ Every result says it is an estimate, not licensed advice.
 ## Parts
 | Part | Contents |
 |---|---|
-| **1** | The seven steps, stages, all three cases, trading line, assumptions, warnings, chart and yearly table. One plan each |
+| **1** | The eight steps, stages, all three cases, trading line, assumptions, warnings, chart and yearly table. One plan each |
 | **2** | "What gets me to 60?", several plans side by side, stress tests (half the trading money lost, job lost at 55), and Claude challenging the plan |
 
 Each part is delivered and merged separately.
@@ -158,7 +185,9 @@ Each part is delivered and merged separately.
 7. Must-have costs only is never later than the full lifestyle.
 8. A household already short of money sees that first, not a retirement age.
 9. A small plan worked out by hand matches the app to the dollar.
-10. Members cannot see others' private plans, and an admin's plan contains no member's private figures.
+10. A premium paid until 65 stops at 65, one for life never stops, and a payout arrives once, in the right year, at the right figure for each case.
+11. Changing a critical illness or hospital payout changes nothing. A cash value changes nothing until the user chooses to cash in.
+12. Members cannot see others' private plans, and an admin's plan contains no member's private figures.
 
 ## Left to the builder
 Wording, field order within a step, chart details, and how steps are laid out on a phone.
