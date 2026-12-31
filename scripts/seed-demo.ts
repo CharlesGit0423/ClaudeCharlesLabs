@@ -45,5 +45,10 @@ for (const p of [
   { name: 'Demo medical card', member_id: spouse.id, policy_category: 'medical_my', country: 'MY', currency: 'MYR', payment_rail: 'cash_myr', premium_amount: 260, billing_frequency: 'monthly', renewal_date: addDays(today, 9) },
   { name: 'Demo child whole life', member_id: son.id, policy_category: 'life_whole', sum_assured: 150000, premium_amount: 2600, savings_portion: 2100, cash_value: 7400, renewal_date: addDays(today, 75) }, { name: 'Demo child Shield plan', member_id: son.id, policy_category: 'medishield_ip', hospital_tier: 'ward_a', payment_rail: 'cpf_medisave', premium_amount: 240, renewal_date: addDays(today, 90) }, { name: 'Demo child medical card', member_id: son.id, policy_category: 'medical_my', country: 'MY', currency: 'MYR', payment_rail: 'cash_myr', premium_amount: 900, renewal_date: addDays(today, 100) },
 ]) await call('POST', '/v1/insurance/policies', p);
+const plan = await call('POST', '/v1/retirement/plans'), pi = plan.inputs;
+await call('PATCH', `/v1/retirement/plans/${plan.id}`, { visibility: S, inputs: {
+  family: { ...pi.family, hope: 60 }, medical: { monthly: 80, reserve: 50000, newCover: 2500 }, money: { ...pi.money, investPct: 50, cpfPayouts: [{ stopAge: 55, monthly: 1500 }, { stopAge: 65, monthly: 2100 }] },
+  living: { ...pi.living, nowMust: 2200, nowNice: 1100, sgMust: 1900, sgNice: 900, myMust: 3500, myNice: 1500, homeSg: 150, homeMy: 200, travelBetween: 900, tripCost: 2500, tripsAYear: 2, stages: [{ years: 5, myPct: 0 }, { years: null, myPct: 80 }] },
+  policies: pi.policies.map((p: any) => p.name === 'Demo child whole life' ? { ...p, pay: 'age', payUntil: 60, payout: 'cash', payoutAge: 62, low: 30000, mid: 42000, high: 55000 } : p) } });
 console.log('Demo ready. Sign in with demo@example.com / demo-password-123');
 await app.close(); await pool.end();

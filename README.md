@@ -79,10 +79,22 @@ Do not put PostgreSQL's data folder in OneDrive or another synced folder; syncin
 - **Loan checks** judge personal loans on EIR with all fees, never the flat rate. Refinancing shows the payment change and the true saving separately.
 - **Insurance** records each policy, who it covers and how the premium is paid. Only the cash part of a premium touches the forecast and emergency buffer; MediSave and employer premiums still show in totals and reminders. Half-yearly and yearly premiums get a sinking fund.
 - **The insurance check** looks for gaps and for cover you may be overpaying for, and can test what is left if the job ends. Rules decide the verdict, so the same records give the same answer. With `ANTHROPIC_API_KEY` set, Claude adds its own challenge. It is a starting point, not advice: confirm changes with the insurer or a licensed adviser.
-- **Ask > Challenge my plan** argues against a plan using your own figures, and you can answer back. Without a key it only runs built-in checks.
+- **Ask > Challenge my plan** argues against a plan using your own figures, and you can answer back. Without a key it can only test an amount against your cash forecast.
 - **What the AI is sent:** the insurance check and Challenge my plan send a summary of your figures (totals, forecast, spending by category, loans, bills, goals and policy details, including your notes on cover). Family names, policy names and policy numbers are left out or replaced with codes. A name spelled differently from your records is not caught. Neither feature can change your records.
 - **Education goals** are under Plans.
 - The old Protection and In an emergency pages were removed. Emergency notes already saved stay in the database and in **Settings > Everything (JSON)**.
+
+## Retirement
+
+Eight short steps (family, children, loans, living, fixed bills, medical, insurance, money) give the earliest age the main earner could stop work, in a cautious, expected and hopeful case, with the working for every year.
+
+- **Filled in for you:** what the app already knows is copied in from your own and shared records. Changing the plan never changes your records. "Use my latest figures" shows the differences before replacing anything.
+- **Check these yourself:** what living will cost after you stop, your CPF payout estimate and the age it assumes, and for each policy how long you pay, when cover ends and any payout.
+- **Not counted as money to spend:** CPF balances, a policy's cash value unless you say you will cash it in, and critical illness, disability or hospital payouts. Trading only ever shows as a bonus.
+- **The answer** is the first age from which stopping then, or later, never leaves a year short. Amounts are in today's money.
+- **Who sees it:** a plan is private unless you share it. The household admin can view members' plans but not change them. Sharing shows your pay and savings to everyone in the household.
+
+It is an estimate, not licensed advice. It does not work out tax or CPF rules; enter amounts after tax.
 
 ## Test
 

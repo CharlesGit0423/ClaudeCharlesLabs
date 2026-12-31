@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { asAdvisor, asUser, type Ctx, type Db } from './db.ts';
 import { outlook, project } from './forecast.ts';
 import { ageOn, auditInsurance, kindOf, loadInsurance, rollup, VERDICTS } from './insurance.ts';
-import { askDeep, llmEnabled, redact } from './llm.ts';
+import { askDeep, llmEnabled, llmProblem, redact } from './llm.ts';
 import { addMonths, monthStart, round2 } from './util.ts';
 import { netWorth } from './wealth.ts';
 
@@ -82,12 +82,13 @@ export function readAmount(text: string): Amount | null {
   }
   return found.sort((a, b) => b.amount - a.amount)[0] ?? null;
 }
+const BORROWS = /\b(borrow|refinanc\w*|(take|get|apply for|taking|getting)\b[^.]{0,30}\bloan)\b/i;
 const SAVES = /\b(sell|cancel|stop|cut|reduce|trim|surrender|downgrade|drop)\b/i;
 
 async function facts(c: Db, x: Ctx, proposal: string) {
   const d = await loadInsurance(c, x), l = d.loaded, before = project(l.base), now = outlook(before), nw = await netWorth(c, x.today), m0 = monthStart(x.today), audit = auditInsurance(d, { excludeEmployer: true, maxPremiumPct: d.set.maxPremiumPct });
   const spending = (await c.query(`select category, round(sum(amount_sgd) / 3, 0) as a_month from v_ledger where type = 'expense' and txn_date >= $1 and txn_date < $2 group by 1 order by 2 desc limit 25`, [addMonths(m0, -3), m0])).rows;
-  const goals = (await c.query('select milestone, currency, cost_today, saved_amount, needed_by from education_goals order by needed_by')).rows, a = SAVES.test(proposal) ? null : readAmount(proposal), sgd = a ? round2(l.sgd(a.amount, a.currency)) : 0;
+  const goals = (await c.query('select milestone, currency, cost_today, saved_amount, needed_by from education_goals order by needed_by')).rows, a = SAVES.test(proposal) || BORROWS.test(proposal) ? null : readAmount(proposal), sgd = a ? round2(l.sgd(a.amount, a.currency)) : 0;
   let check = null;
   if (a && sgd > 0) {
     const times = a.monthly ? 12 : 1, after = outlook(project({ ...l.base, events: [...l.base.events, ...Array.from({ length: times }, (_, i) => ({ date: addMonths(x.today, i), name: 'This plan', amount: -sgd, periodic: false, kind: 'scenario' as const }))] }));
@@ -99,28 +100,19 @@ type Facts = Awaited<ReturnType<typeof facts>>;
 const S = (n: number) => `${n < 0 ? '−' : ''}S$${Math.round(Math.abs(n)).toLocaleString('en-SG')}`;
 const month = (d: string) => new Date(d + 'T00:00:00Z').toLocaleDateString('en-SG', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 
-/** Without AI: check the plan against the household's own numbers and ask the questions that usually matter. */
-export function challengeByRules(f: Pick<Facts, 'check' | 'd' | 'l' | 'audit'>): Challenge {
-  const { check: k, d, l } = f, m = d.money, wrong: string[] = [], assumptions: Challenge['assumptions'] = [], loan = [...l.loans].sort((a, b) => b.annual_rate_pct - a.annual_rate_pct)[0], thin = !!k && k.bufferMonthsAfter !== null && k.bufferMonthsAfter < m.runwayTarget;
-  if (k?.shortAfter) wrong.push(`Cash would be ${S(k.shortAfter.amount)} below your floor in ${month(k.shortAfter.month)}.${k.shortBefore ? ' You are already heading for a shortfall without this plan.' : ''}`);
-  if (thin) wrong.push(`Your emergency buffer would cover ${k!.bufferMonthsAfter} months of essentials. The target is at least ${m.runwayTarget}.`);
+/** Without AI: only what arithmetic can say. Anything more would be the same text whatever the plan is. */
+export function challengeByRules(f: Pick<Facts, 'check' | 'd'>, proposal = ''): Challenge {
+  const { check: k, d } = f, m = d.money, wrong: string[] = [], thin = !!k && k.bufferMonthsAfter !== null && k.bufferMonthsAfter < m.runwayTarget, rest = { strongest_case_against: '', assumptions: [], alternatives: [], what_would_change_my_mind: '', questions: [] };
+  if (!k) return { ...rest, verdict: 'not_enough_information', what_could_go_wrong: [], summary: BORROWS.test(proposal) ? 'I cannot judge borrowing here without Claude. Loans has a check that shows the monthly payment, total interest and effect on your cash.' : 'I cannot judge this without Claude. The one thing I can test is an amount paid in cash, such as S$20,000 or RM1,500 a month.' };
+  if (k.shortAfter) wrong.push(`Cash would be ${S(k.shortAfter.amount)} below your floor in ${month(k.shortAfter.month)}.${k.shortBefore ? ' You are already heading for a shortfall without this plan.' : ''}`);
+  if (thin) wrong.push(`Your emergency buffer would cover ${k.bufferMonthsAfter} months of essentials. The target is at least ${m.runwayTarget}.`);
   if (m.surplusMonthly <= 0) wrong.push('Your bills and usual spending already take all of your regular income.');
-  if (f.audit.sizing.life.gap > 0) wrong.push(`If you died, the family may be about ${S(f.audit.sizing.life.gap)} short, not counting employer cover.`);
-  if (d.set.soleBreadwinner) assumptions.push({ assumption: 'Your income continues as now.', challenge: `The household relies on one income.${m.runwayMonths !== null ? ` Cash would last ${m.runwayMonths} months today without it.` : ''}` });
-  assumptions.push({ assumption: 'The price is the full cost.', challenge: 'Add fees, tax, upkeep, insurance and what it costs to get out of it.' }, { assumption: 'Now is the right time.', challenge: k ? `The forecast’s lowest point is ${S(k.lowestBefore.balance)} in ${month(k.lowestBefore.month)}. Waiting until after it may cost little.` : 'Ask what you would lose by waiting six months.' });
-  if (k && k.currency !== 'SGD') assumptions.push({ assumption: 'The exchange rate stays as it is.', challenge: `A 10% move changes the cost by about ${S(k.sgd * 0.1)}.` });
-  const verdict: Challenge['verdict'] = !k ? 'not_enough_information' : k.shortAfter || thin ? 'does_not_hold_up' : 'holds_up_with_changes';
-  return {
-    verdict, assumptions, what_could_go_wrong: wrong.length ? wrong : ['Nothing in your recorded figures blocks this. The risk is in what is not recorded.'],
-    summary: !k ? 'I could not work out what this costs, so I can only raise the questions that usually matter. Include an amount, such as S$20,000 or RM1,500 a month.' : k.shortAfter || thin ? `Paid in cash, ${S(k.sgd)}${k.monthly ? ' a month' : ''} does not fit your own safety limits.` : `Paid in cash, ${S(k.sgd)}${k.monthly ? ' a month' : ''} fits your forecast. That means you can pay for it, not that it is a good idea.`,
-    strongest_case_against: loan && loan.annual_rate_pct > 0 ? `The same money could pay down a loan at ${loan.annual_rate_pct}% a year, which is a certain saving. This plan needs to beat that.` : 'The same money could stay in your emergency buffer, where it protects the family if income stops.',
-    alternatives: ['Do nothing for three months, then decide again.', 'Do a smaller version first.', ...(loan ? ['Use the money to pay down the most expensive loan.'] : [])],
-    what_would_change_my_mind: 'A clear goal, a total cost with everything included, and a way out if income stops.', questions: ['What problem does this solve, and is there a cheaper way?', 'What would you give up to pay for it?', 'How would you undo it in a year, and at what cost?'],
-  };
+  const bad = !!k.shortAfter || thin, paid = `Paid in cash, ${S(k.sgd)}${k.monthly ? ' a month' : ''}`;
+  return { ...rest, verdict: bad ? 'does_not_hold_up' : 'holds_up_with_changes', what_could_go_wrong: wrong, summary: bad ? `${paid} does not fit your own safety limits.` : `${paid} fits your forecast. That means you can pay for it, not that it is a good idea.` };
 }
 
 export async function challenge(x: Ctx, b: { proposal: string; history: { proposal: string; answer: string }[] }) {
-  const t0 = Date.now(), f = await asAdvisor(x, (c) => facts(c, x, [b.proposal, ...b.history.map((h) => h.proposal).reverse()].find((t) => readAmount(t)) ?? b.proposal)), a = aliases(f.d.members, f.d.policies), { money, set } = f.d;
+  const t0 = Date.now(), f = await asAdvisor(x, (c) => facts(c, x, !llmEnabled() ? b.proposal : [b.proposal, ...b.history.map((h) => h.proposal).reverse()].find((t) => readAmount(t)) ?? b.proposal)), a = aliases(f.d.members, f.d.policies), { money, set } = f.d;
   const data = walk({
     today: x.today, currency: 'SGD unless stated', one_main_income: set.soleBreadwinner, money, cash_floor: f.l.base.floor, cash_now: f.l.base.cash,
     net_worth: { assets: f.nw.assets, liabilities: f.nw.liabilities, by_group: Object.fromEntries([...new Set(f.nw.items.map((i) => i.group))].map((g) => [g, round2(f.nw.items.filter((i) => i.group === g).reduce((s, i) => s + i.sgd, 0))])) },
@@ -130,7 +122,7 @@ export async function challenge(x: Ctx, b: { proposal: string; history: { propos
     insurance: { premiums_per_year: rollup(f.d.policies, f.d.sgd), life: f.audit.sizing.life, critical_illness: f.audit.sizing.ci }, fx_to_sgd: { MYR: f.d.sgd(1, 'MYR') || null }, cash_check: f.check, gaps_in_data: f.l.notes,
   }, a.hide);
   const ai = await askDeep(Answer, CHALLENGE_SYSTEM, `<data>${JSON.stringify(data)}</data>\n${b.history.map((h) => `<earlier_proposal>${a.hide(h.proposal)}</earlier_proposal>\n<your_earlier_answer>${a.hide(h.answer)}</your_earlier_answer>\n`).join('')}<proposal>${a.hide(b.proposal)}</proposal>`);
-  const answer: Challenge = ai ? walk(ai, a.show) : challengeByRules(f), source = ai ? 'claude' : 'rules';
+  const answer: Challenge = ai ? walk(ai, a.show) : challengeByRules(f, b.proposal), source = ai ? 'claude' : 'rules';
   await asUser(x, (c) => c.query('insert into ai_chat_query_logs (user_id, question, plan, planner, duration_ms) values ($1,$2,$3,$4,$5)', [x.userId, b.proposal, { mode: 'challenge', verdict: answer.verdict }, source, Date.now() - t0]));
-  return { ...answer, check: f.check, source, aiFailed: !ai && llmEnabled() };
+  return { ...answer, check: f.check, source, aiFailed: !ai && llmEnabled(), problem: !ai && llmEnabled() ? llmProblem() : null };
 }

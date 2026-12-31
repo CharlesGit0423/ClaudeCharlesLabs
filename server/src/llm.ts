@@ -5,6 +5,14 @@ import { config } from './config.ts';
 
 const client = config.anthropicKey ? new Anthropic({ apiKey: config.anthropicKey, timeout: 60_000 }) : null;
 export const llmEnabled = () => !!client;
+let problem = '';
+/** Why the last request failed, in words the household can act on. */
+export const llmProblem = () => problem;
+export function explain(e: unknown) {
+  const { status, message = '' } = e as { status?: number; message?: string };
+  return /credit balance|billing/i.test(message) ? 'Your Claude API account has no credit left. Add some at platform.claude.com.' : status === 401 || status === 403 ? 'Claude did not accept the API key. Check ANTHROPIC_API_KEY in the .env file, then restart the app.'
+    : status === 429 || status === 529 ? 'Claude is busy or your usage limit is reached. Try again later.' : status === 400 || status === 404 ? 'Claude refused the request. The app’s window on the laptop shows why.' : 'Claude did not answer. Check the laptop’s internet connection and try again.';
+}
 
 /**
  * Schema-constrained JSON from Claude, or null if no key is configured or the call fails.
@@ -23,6 +31,7 @@ export async function askJson<T extends z.ZodType>(schema: T, system: string, us
     return r.parsed_output as z.infer<T>;
   } catch (e) {
     console.warn('Claude request failed, using built-in rules:', (e as Error).message.slice(0, 200));
+    problem = explain(e);
     return null;
   }
 }
@@ -39,6 +48,7 @@ export async function askDeep<T extends z.ZodType>(schema: T, system: string, us
     return r.parsed_output as z.infer<T>;
   } catch (e) {
     console.warn('Claude request failed, using built-in rules:', (e as Error).message.slice(0, 200));
+    problem = explain(e);
     return null;
   }
 }

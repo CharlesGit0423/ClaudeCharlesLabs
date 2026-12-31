@@ -43,3 +43,19 @@ export function BalanceChart({ months, after, floor = 0 }: { months: { month: st
       </svg>{on !== null && <div className="tip" style={{ left: `${Math.max(16, Math.min(84, x(on) / W * 100))}%` }}><b>{monthName(months[on].month, true)}</b><span>{after && <i className="s1" />}{money(months[on].closing, 'SGD', 0)}</span>{after && <span><i className="s2" />{money(after[on].closing, 'SGD', 0)}</span>}</div>}</div>}
   </figure>;
 }
+/** Money left at each age: the expected line, inside a band from cautious to hopeful. The list of years on the page holds the details. */
+export function AgeChart({ ages, low, mid, high, stop }: { ages: number[]; low: number[]; mid: number[]; high: number[]; stop: number }) {
+  const [on, setOn] = useState<number | null>(null), [table, setTable] = useState(false), W = 560, H = 240, L = 62, R = 12, B = 24, T = 22, ts = ticks(Math.max(1, ...high, ...mid, ...low)), top = ts.at(-1)!;
+  const y = (v: number) => T + (H - T - B) * (1 - v / top), step = (W - L - R) / Math.max(1, ages.length - 1), x = (i: number) => L + step * i, pts = (a: number[]) => a.map((v, i) => `${x(i)} ${y(v)}`), at = ages.indexOf(stop), every = ages.length > 30 ? 10 : 5;
+  const label = (t: number) => t >= 1e6 ? `${+(t / 1e6).toFixed(1)}M` : t >= 1e3 ? `${+(t / 1e3).toFixed(1)}K` : String(t);
+  return <figure className="viz"><figcaption><span className="legend"><i className="s1" />Expected</span><span className="legend"><i className="band" />Cautious to hopeful</span><button type="button" className="link" onClick={() => setTable(!table)}>{table ? 'Show chart' : 'Show table'}</button></figcaption>
+    {table ? <div className="scroll"><table><thead><tr><th>Age</th><th className="n">Cautious</th><th className="n">Expected</th><th className="n">Hopeful</th></tr></thead><tbody>{ages.map((a, i) => <tr key={i}><td>{a}</td>{[low, mid, high].map((s, j) => <td key={j} className="n">{money(s[i], 'SGD', 0)}</td>)}</tr>)}</tbody></table></div>
+      : <div className="plot"><svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Money left at each age. Expected: ${money(mid[Math.max(0, at)], 'SGD', 0)} at ${stop}, ${money(mid.at(-1), 'SGD', 0)} at ${ages.at(-1)}.`} onPointerLeave={() => setOn(null)}>
+        {ts.map((t) => <g key={t}><line x1={L} x2={W - R} y1={y(t)} y2={y(t)} className="grid" /><text x={L - 8} y={y(t) + 4} textAnchor="end">{label(t)}</text></g>)}
+        <path d={`M${pts(high).join('L')}L${pts(low).reverse().join('L')}Z`} className="band" /><path d={`M${pts(mid).join('L')}`} className="l1" />
+        {at > 0 && <g><line x1={x(at)} x2={x(at)} y1={T} y2={H - B} className="floor" /><text x={x(at)} y={T - 7} textAnchor={at > ages.length * .7 ? 'end' : at < ages.length * .2 ? 'start' : 'middle'}>Stop work at {stop}</text></g>}
+        {ages.map((a, i) => a % every === 0 && <text key={i} x={x(i)} y={H - 6} textAnchor="middle">{a}</text>)}
+        {ages.map((_, i) => <rect key={i} x={x(i) - step / 2} y={T} width={step} height={H - T - B} className="hit" onPointerEnter={() => setOn(i)} />)}
+        {on !== null && <g pointerEvents="none"><line x1={x(on)} x2={x(on)} y1={T} y2={H - B} className="grid" /><circle cx={x(on)} cy={y(mid[on])} r="5" className="f1 ring" /></g>}
+      </svg>{on !== null && <div className="tip" style={{ left: `${Math.max(18, Math.min(82, x(on) / W * 100))}%` }}><b>Age {ages[on]}</b><span><i className="s1" />{money(mid[on], 'SGD', 0)}</span><span>{money(low[on], 'SGD', 0)} to {money(high[on], 'SGD', 0)}</span></div>}</div>}</figure>;
+}
