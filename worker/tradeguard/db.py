@@ -13,14 +13,22 @@ def connect(url):
         yield c
 
 
-def replace_prices(conn, symbol, data, table='tg_prices'):
+def _rows(symbol, data): return [(symbol, d, *(float(r[k]) for k in PRICE[:5]), int(r['volume'])) for d, r in data.bars.iterrows()]
+
+
+def replace_prices(conn, symbol, data):
     """Swap the whole history in one go, so prices from before and after a split never mix."""
-    rows = [(symbol, d, *(float(r[k]) for k in PRICE[:5]), int(r['volume'])) for d, r in data.bars.iterrows()]
     with conn.transaction(), conn.cursor() as c:
-        c.execute(f'delete from {table} where symbol = %s', (symbol,))
-        c.executemany(f'insert into {table} (symbol, trade_date, {", ".join(PRICE)}) values (%s, %s, %s, %s, %s, %s, %s, %s)', rows)
-        if table == 'tg_prices' and data.actions:
+        c.execute('delete from tg_prices where symbol = %s', (symbol,))
+        c.executemany(f'insert into tg_prices (symbol, trade_date, {", ".join(PRICE)}) values (%s, %s, %s, %s, %s, %s, %s, %s)', _rows(symbol, data))
+        if data.actions:
             c.executemany('insert into tg_actions (symbol, action_date, kind, value) values (%s, %s, %s, %s) on conflict (symbol, action_date, kind) do update set value = excluded.value', [(symbol, a.on, a.kind, a.value) for a in data.actions])
+
+
+def save_benchmark(conn, symbol, data):
+    """An index has no splits, so days are added or corrected and none is removed."""
+    with conn.transaction(), conn.cursor() as c:
+        c.executemany(f'insert into tg_benchmarks (symbol, trade_date, {", ".join(PRICE)}) values (%s, %s, %s, %s, %s, %s, %s, %s) on conflict (symbol, trade_date) do update set {", ".join(f"{k} = excluded.{k}" for k in PRICE)}', _rows(symbol, data))
 
 
 def save_universe(conn, shares):

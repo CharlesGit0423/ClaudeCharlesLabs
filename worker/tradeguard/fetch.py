@@ -60,15 +60,18 @@ def _history(symbol, days):
     return t, h
 
 
-def _prices(symbol, days):
+def _prices(symbol, days, keep=None):
     t, h = _history(symbol, days)
     h.index = pd.Index([x.date() for x in h.index], name='date')
     bars = h.rename(columns={'Open': 'open', 'High': 'high', 'Low': 'low', 'Close': 'close', 'Adj Close': 'adj_close', 'Volume': 'volume'})[['open', 'high', 'low', 'close', 'adj_close', 'volume']]
     acts = [Action(d, kind, float(v)) for col, kind in (('Dividends', 'dividend'), ('Stock Splits', 'split')) if col in h for d, v in h[col].items() if v > 0]
-    return PriceData(bars, acts, (t.history_metadata or {}).get('currency'))
+    first = (datetime.now(timezone.utc) - timedelta(days=keep or days)).date()
+    return PriceData(bars[[d >= first for d in bars.index]], acts, (t.history_metadata or {}).get('currency'))
 
 
-def prices(symbols, days=420): return _each(lambda s: _prices(s, days), symbols)
+def prices(symbols, days=420, keep=None):
+    """Splits and dividends cover `days`. Prices cover the last `keep` of them, or all."""
+    return _each(lambda s: _prices(s, days, keep), symbols)
 
 
 def fx(base, days):

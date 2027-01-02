@@ -15,6 +15,7 @@ CLOSES = {'US': ('America/New_York', time(16, 15)), 'SG': ('Asia/Singapore', tim
 CURRENCY = {'US': 'USD', 'SG': 'SGD', 'HK': 'HKD', 'JP': 'JPY'}
 INDEX = {'US': '^GSPC', 'SG': '^STI', 'HK': '^HSI', 'JP': '^N225'}
 LOT = {'US': 1, 'SG': 100, 'HK': 100, 'JP': 100}
+WINDOW, EVER, INDEX_DAYS = 420, 366 * 45, 3660
 LISTS = Path(__file__).resolve().parents[1] / 'universe'
 
 
@@ -65,20 +66,24 @@ def clean(data, currency, newest, stored):
 
 def store_prices(conn, fetcher, symbols, now, out):
     """symbols: {symbol: (market, currency)}"""
-    for s, data in fetcher.prices(list(symbols)).items():
+    done = {s for (s,) in conn.execute('select symbol from tg_instruments where full_history and symbol = any(%s)', (list(symbols),))}
+    # Old splits and dividends are needed for trades older than the window, so each share is asked for in full once.
+    got = {**(fetcher.prices([s for s in symbols if s in done]) if done else {}), **(fetcher.prices(new, days=EVER, keep=WINDOW) if (new := [s for s in symbols if s not in done]) else {})}
+    for s, data in got.items():
         try:
             if isinstance(data, Exception): raise data
             stored = [d for (d,) in conn.execute('select trade_date from tg_prices where symbol = %s order by 1', (s,))]
             db.replace_prices(conn, s, clean(data, symbols[s][1], last_closed_day(symbols[s][0], now), stored)); out.ok += 1
+            if s not in done: conn.execute('update tg_instruments set full_history = true where symbol = %s', (s,))
         except Exception as e: out.failed[s] = str(e)[:200] or type(e).__name__
 
 
 def store_benchmarks(conn, fetcher, markets, now):
-    for s, data in fetcher.prices([INDEX[m] for m in markets]).items():
+    for s, data in fetcher.prices([INDEX[m] for m in markets], days=INDEX_DAYS).items():
         m = next(m for m in markets if INDEX[m] == s)
         try:
             if isinstance(data, Exception): raise data
-            db.replace_prices(conn, s, clean(data, None, last_closed_day(m, now), []), 'tg_benchmarks')
+            db.save_benchmark(conn, s, clean(data, None, last_closed_day(m, now), []))
         except Exception as e: print(f'Index {s}: {e}')
 
 

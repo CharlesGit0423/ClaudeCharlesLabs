@@ -10,7 +10,7 @@ NOW = datetime(2026, 12, 31, 12, 0, tzinfo=timezone.utc)  # 20:00 in Singapore: 
 class Fake:
     """Stands in for fetch.py."""
     def __init__(self, prices): self.p, self.asked = prices, []
-    def prices(self, symbols, days=420): self.asked += symbols; return {s: self.p.get(s, LookupError('no data')) for s in symbols}
+    def prices(self, symbols, days=420, keep=None): self.asked += symbols; return {s: self.p.get(s, LookupError('no data')) for s in symbols}
     def fx(self, base, days): return [(date(2026, 12, 31), 0.17)]
 
 
@@ -176,3 +176,32 @@ def test_asks_again_for_market_values_left_out_of_a_group_reply(monkeypatch):
     q = lambda s: {'symbol': s, 'marketCap': 10., 'regularMarketPrice': 2.}; replies = [[q('A'), {'symbol': 'B'}], [q('B')]]
     monkeypatch.setattr(fetch, 'YfData', lambda: N(get_raw_json=lambda url, params: {'quoteResponse': {'result': replies.pop(0)}})); monkeypatch.setattr(fetch.time, 'sleep', lambda s: None)
     assert fetch.share_counts(['A', 'B']) == {'A': 5, 'B': 5}
+
+
+class Spy(Fake):
+    """Remembers how far back each share was asked for."""
+    def __init__(self, prices): super().__init__(prices); self.days = {}
+    def prices(self, symbols, days=420, keep=None): self.days.update({s: days for s in symbols}); return super().prices(symbols)
+
+
+def test_old_splits_are_loaded_once_and_kept(conn):
+    add(conn); f = Spy({'D05.SI': PriceData(bars(), [Action(date(2014, 5, 15), 'split', 5)], 'SGD')})
+    sync.run(conn, 'asia', f, universe=[], now=NOW); assert f.days['D05.SI'] > 365 * 30
+    f.p['D05.SI'] = PriceData(bars(), [], 'SGD'); sync.run(conn, 'asia', f, universe=[], now=NOW); assert f.days['D05.SI'] == 420
+    assert conn.execute("select value from tg_actions where action_date = '2014-05-15'").fetchone()[0] == 5
+
+
+def test_a_failed_first_load_is_asked_for_in_full_again(conn):
+    add(conn); f = Spy({}); sync.run(conn, 'asia', f, universe=[], now=NOW); f.days = {}
+    sync.run(conn, 'asia', f, universe=[], now=NOW); assert f.days['D05.SI'] > 365 * 30
+
+
+def test_an_index_keeps_its_longer_history(conn):
+    f = Spy({'^STI': PriceData(bars(2000), [], 'SGD')}); sync.run(conn, 'asia', f, universe=[], now=NOW); assert f.days['^STI'] > 3650
+    f.p['^STI'] = PriceData(bars(50), [], 'SGD'); sync.run(conn, 'asia', f, universe=[], now=NOW)
+    assert conn.execute("select count(*) from tg_benchmarks where symbol = '^STI'").fetchone()[0] == 2000
+
+
+def test_the_worker_cannot_reach_trades(conn):
+    for t in ('tg_holdings', 'tg_events'):
+        with pytest.raises(Exception, match='permission denied'): conn.execute(f'select * from {t}')

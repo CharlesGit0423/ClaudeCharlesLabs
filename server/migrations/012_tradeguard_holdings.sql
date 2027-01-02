@@ -78,3 +78,18 @@ alter table tg_settings
   add column day_loss_sgd numeric(14,2) not null default 500 check (day_loss_sgd > 0),
   add column spare_cash_sgd numeric(14,2) check (spare_cash_sgd >= 0),
   add column fees jsonb not null default '{"US":{"pct":0.3,"min":5},"SG":{"pct":0.3,"min":5},"HK":{"pct":0.3,"min":5},"JP":{"pct":0.3,"min":5}}';
+
+-- Splits and dividends from before the 420-day window are needed for trades that are older than it.
+alter table tg_instruments add column full_history boolean not null default false;
+
+-- Only TradeGuard changes the figures of a TradeGuard holding. Runs as the owner of the table, because an admin editing a shared one cannot see tg_holdings.
+create function tg_guard_asset() returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if coalesce(current_setting('app.tg_saving', true), '') <> 'on'
+    and (new.kind, new.symbol, new.quantity, new.unit_cost, new.unit_price, new.price_date, new.currency::text) is distinct from (old.kind, old.symbol, old.quantity, old.unit_cost, old.unit_price, old.price_date, old.currency::text)
+    and exists (select 1 from tg_holdings where asset_id = new.id) then
+    raise exception 'Managed in TradeGuard' using errcode = 'TG001';
+  end if;
+  return new;
+end $$;
+create trigger tg_guard before update on assets for each row execute function tg_guard_asset();

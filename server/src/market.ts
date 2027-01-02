@@ -92,13 +92,14 @@ export const saveRate = (base: keyof typeof USUAL, date: string, rate: number) =
 });
 export const deleteRate = (id: string) => asSystem(async (c) => { if (!(await c.query(`delete from fx_rate_cache where id = $1 and source = 'manual'`, [id])).rowCount) throw new AppError(404, 'Not found.'); return { ok: true }; });
 
+/** Shares in TradeGuard are left to it: there, units and price change together when a share splits. */
 export async function refreshStockPrices() {
   if (!adapter) return;
-  const { rows } = await asSystem((c) => c.query(`select distinct symbol from assets where kind = 'stock' and quantity > 0 and price_date < current_date`));
+  const { rows } = await asSystem((c) => c.query(`select distinct symbol from assets where kind = 'stock' and quantity > 0 and price_date < current_date and not exists (select 1 from tg_holdings h where h.asset_id = assets.id)`));
   for (const { symbol } of rows) {
     try {
       const q = await adapter.quote(symbol);
-      await asSystem((c) => c.query(`update assets set unit_price = $2, price_date = $3 where symbol = $1 and kind = 'stock' and currency = $4 and price_date <= $3`, [symbol, q.value, q.date, q.currency]));
+      await asSystem((c) => c.query(`update assets set unit_price = $2, price_date = $3 where symbol = $1 and kind = 'stock' and currency = $4 and price_date <= $3 and not exists (select 1 from tg_holdings h where h.asset_id = assets.id)`, [symbol, q.value, q.date, q.currency]));
     } catch (e) { console.warn(`Price refresh failed: ${(e as Error).message}`); }
   }
 }

@@ -18,7 +18,7 @@ export function replay(events: Ev[]): Position {
     const q = e.units ?? 0, p = e.price ?? 0, fx = e.fx ?? 1, fee = e.fees ?? 0;
     if (e.kind === 'split') units *= e.ratio!;
     else if (e.kind === 'opening' || e.kind === 'bought') { units += q; costNative += q * p; paid += q * p * fx; fees += fee; }
-    else if (e.kind === 'adjustment') { units = q; costNative = q * p; paid = q * p * fx; fees = fee; }
+    else if (e.kind === 'adjustment') { units = q; costNative = q * p; paid = q * p * fx; }
     else if (e.kind === 'dividend') dividendsSgd += round2(((e.gross ?? 0) - (e.tax ?? 0)) * fx);
     else {
       if (q > units + NONE) throw new NegativeUnits(e.date);
@@ -28,7 +28,7 @@ export function replay(events: Ev[]): Position {
     }
     if (units < NONE) units = costNative = paid = fees = 0;
   }
-  const tidy = (n: number) => Number(n.toFixed(8));
+  const tidy = (n: number) => Number(n.toFixed(6)); // as saved
   return { units: tidy(units), avgPrice: units ? tidy(costNative / units) : 0, costNative: tidy(costNative), costSgd: round2(paid + fees), feesSgd: round2(fees), realisedSgd: round2(realisedSgd), dividendsSgd: round2(dividendsSgd), sales };
 }
 

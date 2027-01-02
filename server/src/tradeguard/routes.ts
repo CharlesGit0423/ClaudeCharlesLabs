@@ -2,11 +2,10 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { asReader, asUser, type Db } from '../db.ts';
 import { AppError, round2 } from '../util.ts';
+import { holdingRoutes, Symbol } from './holdings.ts';
 import { COMPLETE, lastRuns, runWorker, workerState } from './worker.ts';
 
 const MARKETS = ['US', 'SG', 'HK', 'JP'] as const, Rule = z.enum(['trade', 'long']);
-/** Yahoo writes Hong Kong codes with four digits: 700.HK is 0700.HK. */
-const Symbol = z.string().trim().toUpperCase().regex(/^[A-Z0-9.\-]{1,15}$/, 'Use a Yahoo symbol such as D05.SI').transform((s) => /^\d{1,3}\.HK$/.test(s) ? s.padStart(7, '0') : s);
 const List = z.object({ id: z.uuid() }), ListName = z.object({ name: z.string().trim().min(1).max(80) });
 /** Shares trading under this much a day (S$) are left out of Setups. */
 const MIN_TURNOVER = 1e6;
@@ -39,6 +38,7 @@ export async function tradeguardRoutes(app: FastifyInstance) {
 
   await app.register(async (r) => {
     r.addHook('preHandler', accepted);
+    await r.register(holdingRoutes);
 
     r.get('/markets/:market/top-setups', async (req) => {
       const { market } = z.object({ market: z.enum(MARKETS) }).parse(req.params), q = z.object({ rule: Rule.default('trade'), limit: z.coerce.number().int().min(1).max(50).default(10), min_score: z.coerce.number().int().min(0).max(100).default(0) }).parse(req.query);

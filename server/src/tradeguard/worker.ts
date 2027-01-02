@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { config } from '../config.ts';
 import { asSystem } from '../db.ts';
 import { AppError } from '../util.ts';
+import { syncHoldings } from './sync.ts';
 
 /** Decides when the Python worker (worker/) runs, and starts it. It fetches, writes and exits. */
 export type Kind = 'asia' | 'us' | 'figures';
@@ -51,7 +52,11 @@ export async function runWorker(kind: Kind | 'share', symbol?: string): Promise<
     if (code === 3) throw new AppError(409, 'Prices are already being updated. Try again in a few minutes.');
     if (code === 4) throw new AppError(422, 'That is not a share on the US, Singapore, Hong Kong or Japan market. Check the Yahoo symbol.');
     if (code !== 0) { console.warn(`TradeGuard ${kind} run failed (${code ?? 'timed out'}): ${said}`); throw new AppError(502, 'Yahoo Finance did not answer properly. The last saved prices are kept.'); }
-  } finally { running = false; }
+  } finally {
+    // Also after a failed run: some shares may have been saved before it stopped.
+    if (kind !== 'figures') await syncHoldings(symbol).catch((e) => console.warn(`TradeGuard: ${(e as Error).message}`));
+    running = false;
+  }
 }
 
 /** Called every hour. Never throws: the rest of the app does not depend on it. */

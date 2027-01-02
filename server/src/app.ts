@@ -124,7 +124,7 @@ const csvCell = (v: unknown) => {
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
 export const toCsv = (rows: any[]) => rows.length ? [Object.keys(rows[0]).join(','), ...rows.map((r) => Object.values(r).map(csvCell).join(','))].join('\r\n') : '';
-const EXPORT = ['accounts', 'card_bills', 'categories', 'transactions', 'salary_records', 'recurring_rules', 'installment_plans', 'sinking_funds', 'reminder_policies', 'properties', 'property_valuation_history', 'loans', 'assets', 'household_members', 'insurance_policies', 'insurance_adequacy_reviews', 'emergency_vault_items', 'education_goals', 'retirement_plans', 'loan_comparisons', 'merchant_mappings', 'statement_imports', 'monthly_health_snapshots', 'fx_rate_cache', 'tg_watchlists', 'tg_watchlist_items', 'tg_settings'];
+const EXPORT = ['accounts', 'card_bills', 'categories', 'transactions', 'salary_records', 'recurring_rules', 'installment_plans', 'sinking_funds', 'reminder_policies', 'properties', 'property_valuation_history', 'loans', 'assets', 'household_members', 'insurance_policies', 'insurance_adequacy_reviews', 'emergency_vault_items', 'education_goals', 'retirement_plans', 'loan_comparisons', 'merchant_mappings', 'statement_imports', 'monthly_health_snapshots', 'fx_rate_cache', 'tg_holdings', 'tg_events', 'tg_watchlists', 'tg_watchlist_items', 'tg_settings'];
 
 async function api(app: FastifyInstance) {
   await app.register(authRoutes);
@@ -472,6 +472,7 @@ export async function buildApp() {
   app.setErrorHandler((e: any, req, reply) => {
     if (e instanceof z.ZodError) { const i = e.issues[0]; return reply.code(400).send({ error: `${i.path.length ? `${i.path.join('.')}: ` : ''}${i.message}`, code: 'invalid' }); }
     if (e instanceof AppError) return reply.code(e.status).send({ error: e.message, code: e.code });
+    if (e.code === 'TG001' || e.constraint === 'tg_holdings_asset_id_fkey') return reply.code(409).send({ error: 'Change this in TradeGuard. It works out the units and price from your trades.', code: 'tradeguard' });
     if (PG[e.code]) return reply.code(PG[e.code][0]).send({ error: PG[e.code][1], code: 'invalid' });
     if (e.statusCode && e.statusCode < 500) return reply.code(e.statusCode).send({ error: e.message, code: 'invalid' });
     console.error(`${req.method} ${req.routeOptions.url}:`, e);

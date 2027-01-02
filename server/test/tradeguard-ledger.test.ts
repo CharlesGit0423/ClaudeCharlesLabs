@@ -29,7 +29,7 @@ describe('average cost', () => {
     expect(replay([buy('2026-01-05', .3, 10), sell('2026-02-05', .1, 12), sell('2026-02-06', .2, 12)])).toMatchObject({ units: 0, costSgd: 0, costNative: 0 });
   });
   it('adds dividends after tax, separately', () => { expect(replay([...two, ev('dividend', '2026-03-05', { gross: 100, tax: 30, fx: 1.3 })])).toMatchObject({ dividendsSgd: 91, realisedSgd: 0, costSgd: 3200 }); });
-  it('corrects units and price without a profit or a loss', () => { expect(replay([...two, ev('adjustment', '2026-03-05', { units: 205, price: 11.5, fx: 1.3 })])).toMatchObject({ units: 205, avgPrice: 11.5, costSgd: 3064.75, feesSgd: 0, realisedSgd: 0 }); });
+  it('corrects units and price without a profit or a loss', () => { expect(replay([...two, ev('adjustment', '2026-03-05', { units: 205, price: 11.5, fx: 1.3 })])).toMatchObject({ units: 205, avgPrice: 11.5, costSgd: 3074.75, feesSgd: 10, realisedSgd: 0 }); });
   it('does not depend on the order of the list', () => { const all = [...two, split('2026-02-20', 2), sell('2026-03-05', 50, 7, 1.3, 1)], { sales, ...a } = replay(all), { sales: s2, ...b } = replay([...all].reverse()); expect(a).toEqual(b); expect(sales).toEqual(s2); });
 });
 
