@@ -59,6 +59,7 @@ export const catOpts = (cats: any[] = [], /** Blank: spending and income, not tr
 /** Rates are quoted the usual way round, such as 1 SGD = 3.18 MYR, whichever way the money goes. */
 export const quote = (from: string, to: string) => { const o = ['USD', 'SGD', 'MYR'], fwd = o.indexOf(from) < o.indexOf(to); return { base: fwd ? from : to, other: fwd ? to : from, land: (a: number, r: number) => +(fwd ? a * r : a / r).toFixed(2), rate: (a: number, got: number) => +(fwd ? got / a : a / got).toFixed(4) }; };
 export const CUR: [string, string][] = [['SGD', 'SGD'], ['MYR', 'MYR'], ['USD', 'USD']];
+export const SHARE_CUR: [string, string][] = [...CUR, ['HKD', 'HKD'], ['JPY', 'JPY']];
 /** "UOB One ••8765" */
 /** Accounts and cards as two groups, closed ones last. */
 export const acctGroups = (list: any[] = []) => ([['Accounts', false], ['Credit cards', true]] as const).map(([group, card]) => ({ group, items: list.filter((a) => (a.kind === 'credit_card') === card).sort((a, b) => Number(!!a.archived) - Number(!!b.archived)).map((a) => [a.id, acctName(a) + (a.archived ? ' (closed)' : '')] as [string, string]) })).filter((g) => g.items.length);

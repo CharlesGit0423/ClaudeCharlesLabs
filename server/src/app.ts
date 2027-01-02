@@ -18,10 +18,10 @@ import { asReader, asSystem, asUser, type Ctx, type Db } from './db.ts';
 import { forecast, loadBaseline, outlook, project, scenarioEvents } from './forecast.ts';
 import { matchBalance } from './balance.ts';
 import { commitImport, rollbackImport, stageStatement } from './imports.ts';
-import { advancePolicy, autoResolveReminders, cancelPlan, classifierData, classify, convertToPlan, createTransaction, Currency, DateStr, learnMerchant, Money, parseQuickAdd, PayMethod, landing, resolveFx, resolveTransaction, TxnInput, typeAndCategory, Vis } from './ledger.ts';
+import { advancePolicy, autoResolveReminders, cancelPlan, classifierData, classify, convertToPlan, createTransaction, Currency, DateStr, learnMerchant, Money, parseQuickAdd, PayMethod, landing, resolveFx, resolveTransaction, ShareCurrency, TxnInput, typeAndCategory, Vis } from './ledger.ts';
 import { assess, CASES, Inputs } from './retirement.ts';
 import { latest, prefill } from './retirement-data.ts';
-import { deleteRate, fxToSgd, listRates, saveRate } from './market.ts';
+import { deleteRate, fxToSgd, listRates, RATE_CURRENCIES, ratesInUse, saveRate } from './market.ts';
 import { runRecurring } from './recurring.ts';
 import { commitments, educationPlan } from './protection.ts';
 import { auditPolicies, challenge } from './advisor.ts';
@@ -42,7 +42,7 @@ const Text = (n: number) => z.string().trim().max(n).nullable();
 const Country = z.enum(['SG', 'MY']);
 const CRUD: Record<string, { schema: z.ZodObject; order: string; path?: string; filters?: z.ZodObject }> = {
   accounts: { order: 'created_at', schema: z.object({ name: Name, kind: z.enum(['bank', 'cash', 'credit_card', 'deposit', 'ewallet']), currency: Currency, last4: z.string().regex(/^\d{4}$/, 'Enter the last 4 digits only').nullable(), opening_balance: Money, statement_day: z.number().int().min(1).max(31).nullable(), due_day: z.number().int().min(1).max(31).nullable(), visibility: Vis, archived: z.boolean() }).partial() },
-  assets: { order: 'kind, name', schema: z.object({ name: Name, kind: z.enum(['stock', 'cpf_oa', 'cpf_sa', 'cpf_ma', 'fund', 'other']), symbol: z.string().trim().toUpperCase().regex(/^[A-Z0-9.\-]{1,15}$/).nullable(), quantity: z.number().min(0), unit_cost: z.number().min(0).nullable(), unit_price: z.number().min(0), price_date: DateStr, is_liquid: z.boolean(), currency: Currency, visibility: Vis }).partial() },
+  assets: { order: 'kind, name', schema: z.object({ name: Name, kind: z.enum(['stock', 'cpf_oa', 'cpf_sa', 'cpf_ma', 'fund', 'other']), symbol: z.string().trim().toUpperCase().regex(/^[A-Z0-9.\-]{1,15}$/).nullable(), quantity: z.number().min(0), unit_cost: z.number().min(0).nullable(), unit_price: z.number().min(0), price_date: DateStr, is_liquid: z.boolean(), currency: ShareCurrency, visibility: Vis }).partial() },
   properties: { order: 'created_at', schema: z.object({ name: Name, country: z.enum(['SG', 'MY']), currency: Currency, usage: z.enum(['own_stay', 'rental']), purchase_price: Pos.nullable(), purchase_date: DateStr.nullable(), market_value: Pos, valued_on: DateStr, completion_date: DateStr.nullable(), unpaid_balance: Pos, expected_growth_pct: z.number().min(-50).max(50).nullable(), imputed_monthly_rent: Pos, selling_cost_pct: z.number().min(0).max(50), exit_tax_amount: Pos, visibility: Vis }).partial() },
   loans: { order: 'created_at', schema: z.object({ name: Name, kind: z.enum(['mortgage', 'car', 'personal', 'other']), property_id: Id.nullable(), currency: Currency, outstanding: Pos, outstanding_as_of: DateStr, annual_rate_pct: Pct, monthly_payment: Pos, remaining_months: z.number().int().min(0).max(600), benchmark: z.enum(['SORA_3M', 'OPR', 'none']), lock_in_end: DateStr.nullable(), interest_only_until: DateStr.nullable(), loan_limit: Money.positive().nullable(), clawback_amount: Pos, switching_fees: Pos, offer_rate_pct: Pct.nullable(), visibility: Vis }).partial() },
   sinking_funds: { order: 'due_date', schema: z.object({ name: Name, category_id: Id.nullable(), currency: Currency, target_amount: Money.positive(), saved_amount: Pos, due_date: DateStr, cadence_months: months, auto_contribute: z.boolean(), visibility: Vis }).partial() },
@@ -99,6 +99,7 @@ async function beforeSave(c: Db, x: Ctx, table: string, b: any, old?: any) {
     // Turning a paused rule back on must not back-fill the months it was paused.
     if (b.active === true && old && !old.active && old.next_due_date < x.today && !b.next_due_date) b.next_due_date = nextOccurrence(old.anchor_date, b.interval_months ?? old.interval_months, x.today);
   }
+  if (table === 'assets' && ['HKD', 'JPY'].includes(b.currency ?? old?.currency) && !['stock', 'fund'].includes(b.kind ?? old?.kind)) throw new AppError(422, 'Hong Kong dollars and yen are for shares and funds only.');
   if (table === 'insurance_policies') await beforePolicy(c, x, b, old);
   if (table === 'reminder_policies' && b.next_due_date) { b.anchor_date = b.next_due_date; b.snoozed_until = null; }
 }
@@ -211,9 +212,9 @@ async function api(app: FastifyInstance) {
     r.post('/transactions', async (req) => { const b = TxnInput.parse(req.body), fx = await resolveTransaction(req.ctx, b); return asUser(req.ctx, (c) => createTransaction(c, req.ctx, b, fx)); });
     /** Market rate for one unit of `from`, in `to`. */
     r.get('/fx', async (req) => { const q = z.object({ from: Currency, to: Currency, date: DateStr }).parse(req.query), a = await fxToSgd(q.from, q.date), b = await fxToSgd(q.to, q.date); return { rate: a.rate / b.rate, date: a.date < b.date ? a.date : b.date }; });
-    r.get('/v1/fx/rates', async (req) => listRates(req.ctx.today));
+    r.get('/v1/fx/rates', async (req) => ({ ...await listRates(req.ctx.today), inUse: await ratesInUse() }));
     r.post('/v1/fx/rates', async (req) => {
-      await requireAdmin(req); const b = z.object({ currency: z.enum(['MYR', 'USD']), date: DateStr, rate_to_sgd: z.number().positive() }).parse(req.body);
+      await requireAdmin(req); const b = z.object({ currency: z.enum(RATE_CURRENCIES), date: DateStr, rate_to_sgd: z.number().positive() }).parse(req.body);
       if (b.date > req.ctx.today) throw new AppError(422, 'The date cannot be in the future.');
       return saveRate(b.currency, b.date, b.rate_to_sgd);
     });

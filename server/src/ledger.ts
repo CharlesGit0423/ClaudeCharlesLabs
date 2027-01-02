@@ -6,6 +6,8 @@ import { addDays, addMonths, AppError, isDate, keysMatch, merchantKey, round2 } 
 
 export const DateStr = z.string().refine(isDate, 'Use a valid YYYY-MM-DD date');
 export const Currency = z.enum(['SGD', 'MYR', 'USD']);
+/** What a share can be priced in. Everything else stays in Currency. */
+export const SHARE_CURRENCIES = ['SGD', 'MYR', 'USD', 'HKD', 'JPY'] as const, ShareCurrency = z.enum(SHARE_CURRENCIES);
 export const Vis = z.enum(['private', 'shared_household']);
 export const PayMethod = z.enum(['card', 'giro', 'transfer', 'cash', 'cheque', 'other']);
 export const Money = z.number().finite().refine((n) => Math.abs(n) < 1e10 && Math.abs(n * 100 - Math.round(n * 100)) < 1e-4, 'Use at most 2 decimals');

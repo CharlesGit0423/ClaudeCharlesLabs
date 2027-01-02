@@ -2,7 +2,7 @@ import { buildApp } from './app.ts';
 import { config } from './config.ts';
 import { runAlerts } from './alerts.ts';
 import { asSystem, pool } from './db.ts';
-import { fxToSgd, refreshStockPrices } from './market.ts';
+import { fxToSgd, ratesInUse, refreshStockPrices } from './market.ts';
 import { migrate } from './migrate.ts';
 import { runRecurring } from './recurring.ts';
 import { runReminders } from './reminders.ts';
@@ -24,7 +24,7 @@ async function tick() {
   if (busy) return; busy = true;
   const job = async (name: string, fn: () => Promise<unknown>) => { try { await fn(); } catch (e) { console.error(`${name} failed:`, e); } };
   const today = new Date().toISOString().slice(0, 10);
-  await job('FX refresh', async () => { for (const c of ['MYR', 'USD']) await fxToSgd(c, today).catch(() => {}); });
+  await job('FX refresh', async () => { for (const c of await ratesInUse()) await fxToSgd(c, today).catch(() => {}); });
   await job('Stock prices', refreshStockPrices);
   await job('Recurring bills', () => runRecurring());
   await job('Reminders', () => runReminders());

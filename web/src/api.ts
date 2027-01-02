@@ -29,7 +29,7 @@ export function useData<T = any>(path: string | null) {
   return { ...s, reload };
 }
 
-export const money = (n: number | null | undefined, cur = 'SGD', digits = 2) => n === null || n === undefined ? '–' : `${n < 0 ? '−' : ''}${{ SGD: 'S$', MYR: 'RM', USD: 'US$' }[cur] ?? cur}${Math.abs(n).toLocaleString('en-SG', { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
+export const money = (n: number | null | undefined, cur = 'SGD', digits = 2) => n === null || n === undefined ? '–' : `${n < 0 ? '−' : ''}${{ SGD: 'S$', MYR: 'RM', USD: 'US$', HKD: 'HK$', JPY: '¥' }[cur] ?? cur}${Math.abs(n).toLocaleString('en-SG', { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
 export const compact = (n: number) => Math.abs(n) >= 1e4 ? `${n < 0 ? '−' : ''}${new Intl.NumberFormat('en-SG', { notation: 'compact', maximumFractionDigits: 1 }).format(Math.abs(n))}` : n.toLocaleString('en-SG', { maximumFractionDigits: 0 });
 export const pct = (n: number | null | undefined) => n === null || n === undefined ? '–' : `${Math.round(n * 100)}%`;
 export const nice = (d: string, year = false) => new Date(d + 'T00:00:00Z').toLocaleDateString('en-SG', { day: 'numeric', month: 'short', ...(year ? { year: 'numeric' } : {}), timeZone: 'UTC' });

@@ -1,6 +1,6 @@
 import { cardBills } from './bills.ts';
 import type { Ctx, Db } from './db.ts';
-import { sliceAmount } from './ledger.ts';
+import { SHARE_CURRENCIES, sliceAmount } from './ledger.ts';
 import { monthlyContribution } from './recurring.ts';
 import { addMonths, daysInMonth, diffDays, keysMatch, merchantKey, monthsBetween, monthStart, round2 } from './util.ts';
 import { fullPayment, loanAdvice, settings } from './wealth.ts';
@@ -46,7 +46,7 @@ const LOAN_CATS = /Home Loan$|^Personal Loan$/;
 export async function loadBaseline(c: Db, x: Ctx) {
   const today = x.today, m0 = monthStart(today), until = addMonths(m0, HORIZON + 1), set = await settings(c), notes: string[] = [], events: Event[] = [];
   const q = async (sql: string, p: unknown[] = []) => (await c.query(sql, p)).rows;
-  const fx = Object.fromEntries((await q(`select x as c, fx_on(x::currency_code, current_date) r from unnest(array['SGD','MYR','USD']) x`)).map((r) => [r.c, r.r])) as Record<string, number | null>, missing = new Set<string>();
+  const fx = Object.fromEntries((await q(`select x as c, fx_on(x::currency_code, current_date) r from unnest($1::text[]) x`, [SHARE_CURRENCIES])).map((r) => [r.c, r.r])) as Record<string, number | null>, missing = new Set<string>();
   const sgd = (v: number, cur: string) => { const r = fx[cur]; if (r == null) { if (v) missing.add(cur); return 0; } return v * r; };
   const add = (date: string, name: string, amount: number, cur: string, kind: Event['kind'], periodic = false, optional = false) => { if (date < until) events.push({ date: date < today ? today : date, name, amount: round2(sgd(amount, cur)), kind, periodic, optional }); };
 

@@ -1,3 +1,4 @@
+import { SHARE_CURRENCIES } from './ledger.ts';
 import type { Db } from './db.ts';
 import { addMonths, diffDays, monthsBetween, round2 } from './util.ts';
 
@@ -113,7 +114,7 @@ export async function propertyReport(c: Db, today: string) {
 }
 
 export async function netWorth(c: Db, today: string) {
-  const fx = Object.fromEntries((await c.query(`select x as c, fx_on(x::currency_code, current_date) as r from unnest(array['SGD','MYR','USD']) x`)).rows.map((r) => [r.c, r.r])) as Record<string, number | null>;
+  const fx = Object.fromEntries((await c.query(`select x as c, fx_on(x::currency_code, current_date) as r from unnest($1::text[]) x`, [SHARE_CURRENCIES])).rows.map((r) => [r.c, r.r])) as Record<string, number | null>;
   const missing = new Set<string>();
   const sgd = (v: number, cur: string) => { const r = fx[cur]; if (r == null) { if (v) missing.add(cur); return 0; } return v * r; };
   const items: { group: string; name: string; amount: number; currency: string; sgd: number; side: 'asset' | 'liability' }[] = [];
