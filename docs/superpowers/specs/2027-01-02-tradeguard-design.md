@@ -1,6 +1,6 @@
 # TradeGuard: design
 
-Status: waiting for approval. Based on *TradeGuard SG, BRD & Technical Specification v2.0* (1 January 2027). Where this document differs from that one, this one wins; the differences are listed at the end.
+Status: approved 2 January 2027. Based on *TradeGuard SG, BRD & Technical Specification v2.0* (1 January 2027). Where this document differs from that one, this one wins; the differences are listed at the end.
 
 Items marked **(call)** were decided by the designer, not the owner. Change any of them.
 
