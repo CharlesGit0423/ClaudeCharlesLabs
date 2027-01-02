@@ -129,3 +129,17 @@ def test_lists_are_complete_and_priced_in_the_right_currency():
     assert {m: count(m) for m in ('US', 'SG', 'HK', 'JP')} == {'US': 101, 'SG': 30, 'HK': 95, 'JP': 225}
     by = {r['symbol']: r for r in rows}; assert len(by) == len(rows)
     assert by['J36.SI']['currency'] == 'USD' and by['D05.SI']['currency'] == 'SGD' and by['0005.HK']['lot_size'] == 400
+    assert [r['symbol'] for r in rows if not r['sector'] or not r['industry']] == []  # the long-term score compares within a sector
+    assert by['D05.SI']['industry'].startswith('Banks') and by['8766.T']['industry'].startswith('Insurance')
+
+
+def test_looks_up_a_singapore_share_priced_in_us_dollars(monkeypatch):
+    from types import SimpleNamespace as N
+    from tradeguard import fetch
+    meta = {'longName': 'Hongkong Land', 'instrumentType': 'EQUITY', 'currency': 'USD'}
+    monkeypatch.setattr(fetch, '_history', lambda s, d: (N(history_metadata=meta), None)); monkeypatch.setattr(fetch, 'YfData', lambda: N(get_raw_json=lambda *a, **k: {'quotes': []}))
+    p = fetch.profile('H78.SI'); assert (p.market, p.currency) == ('SG', 'USD')
+    meta['currency'] = 'MYR'
+    with pytest.raises(LookupError): fetch.profile('1155.KL')
+    meta['currency'] = 'USD'  # London also has shares priced in US dollars
+    with pytest.raises(LookupError): fetch.profile('ABC.L')

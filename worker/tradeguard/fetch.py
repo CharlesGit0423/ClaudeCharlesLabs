@@ -114,8 +114,8 @@ def figures(symbols): return _each(_figures, symbols)
 def profile(symbol):
     """Who this share is. Refuses anything that is not a share or fund on one of the four markets."""
     t, _ = retry(lambda: _history(symbol, 10)); m = t.history_metadata or {}
-    market, currency = next((v for k, v in SUFFIX.items() if symbol.endswith(k)), ('US', 'USD'))
+    market, usual = next((v for k, v in SUFFIX.items() if symbol.endswith(k)), ('US', 'USD')); currency = m.get('currency')
     name = m.get('longName') or m.get('shortName')
-    if m.get('instrumentType') not in ('EQUITY', 'ETF') or m.get('currency') != currency or not name: raise LookupError('Not a share on the US, Singapore, Hong Kong or Japan market')
-    hit = next((q for q in YfData().get_raw_json(f'{Q1}/v1/finance/search', params={'q': symbol, 'quotesCount': 3, 'newsCount': 0}).get('quotes', []) if q.get('symbol') == symbol), {})
+    if m.get('instrumentType') not in ('EQUITY', 'ETF') or currency not in (usual, 'USD') or (market == 'US' and '.' in symbol) or not name: raise LookupError('Not a share on the US, Singapore, Hong Kong or Japan market')
+    hit = next((q for q in YfData().get_raw_json(f'{Q1}/v1/finance/search', params={'q': symbol, 'quotesCount': 10, 'newsCount': 0}).get('quotes', []) if q.get('symbol') == symbol), {})
     return Profile(symbol, name, market, currency, hit.get('sector'), hit.get('industry'))
