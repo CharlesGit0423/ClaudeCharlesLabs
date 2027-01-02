@@ -17,7 +17,7 @@
 - Scores, indicators and money are worked out in code, never by Claude.
 - Too little data gives `score: null` and `status: 'not_enough_data'`, never a partial number.
 - Each run reloads the whole 420-day window per share, in one transaction per share.
-- The worker's database role reaches market tables and `fx_rate_cache` only.
+- The worker's database role reaches the shared market tables only.
 - Every route, reads included, needs the normal sign-in.
 - Tests never call the internet. The repository is public: invented or public market data only.
 - Point values and thresholds are exactly those in the spec's "The two rule sets".
@@ -45,13 +45,8 @@
 
 ---
 
-### Task 0: Check what Yahoo returns (gate)
-**Files:** Create `docs/superpowers/specs/2027-01-02-tradeguard-coverage.md`
-
-- [ ] For 10 shares in each market (at least 2 banks each), fetch 420 days of prices and the figures the long-term score needs: trailing EPS, free cash flow, book value, return on equity, debt to equity, revenue and earnings growth.
-- [ ] Record per market the share of companies that meet the spec's minimum (earnings yield plus four others, or three for banks and insurers), and any difference between quote currency and reporting currency.
-- [ ] **Pass: at least 70% of the sample in each market.** If a market fails, stop and take the long-term rules for it back to the owner. Tasks 1 to 3 can go on meanwhile.
-- [ ] Commit.
+### Task 0: Check what Yahoo returns (done, passed)
+40 of 40 sampled shares meet the minimum. Results: `docs/superpowers/specs/2027-01-02-tradeguard-coverage.md`
 
 ### Task 1: Tables and access
 **Files:** Create the migration. Test: `server/test/tradeguard.test.ts`
@@ -65,7 +60,7 @@
 - `tg_runs(id, kind asia|us|figures, started_at, finished_at, ok int, failed jsonb, error)`
 - `tg_watchlists(id, household_id, owner_id, name)`, `tg_watchlist_items(watchlist_id, symbol, rule, note)`, `tg_settings(user_id pk, household_id, accepted_at)`
 - `parts` is `[{ part, points, max, lines: [{ label, value, points, max }] }]`
-- `fx_rate_cache.base` also allows HKD and JPY; every other currency column is unchanged.
+- `tg_fx(base, rate_date, rate_to_sgd > 0, source, pk(base, rate_date))` for any three-letter currency. `fx_rate_cache` and all existing currency columns are unchanged in this stage.
 
 - [ ] Write failing tests: a member cannot read another member's watchlist; the admin can read but not change it; role `fwc_worker` gets "permission denied" on `users`, `assets` and `tg_watchlists`, and can write `tg_prices`; an account in HKD is still refused.
 - [ ] Run `npx vitest run server/test/tradeguard.test.ts`; expect failure on missing tables.
@@ -105,7 +100,7 @@
 
 **Produces:** `fetch.figures(symbol) -> Figures`; `long_score.score_market(figures: dict[str, Figures], ind: dict[str, DataFrame]) -> dict[str, Score]`, with `valuation_label`
 
-- [ ] Write failing tests: 5 peers use the sector and 4 use the whole market; negative earnings or book value get 0 points for that line; return on equity 5% is 0 points, 12.5% is 5 and 20% is 10; debt to equity 200% is 0 and 50% is 10; banks skip debt and the part still totals 30; missing earnings yield is `not_enough_data`; 3 other figures is not enough and 4 is, or 2 and 3 for a bank; labels at 70% and 30% of the valuation points; figures reported in another currency are converted before any ratio.
+- [ ] Write failing tests: 5 peers use the sector and 4 use the whole market; negative earnings or book value get 0 points for that line; return on equity 5% is 0 points, 12.5% is 5 and 20% is 10; debt to equity 200% is 0 and 50% is 10; banks skip debt and the part still totals 30; missing earnings yield is `not_enough_data`; 3 other figures is not enough and 4 is, or 2 and 3 for a bank; labels at 70% and 30% of the valuation points; figures in CNY for a share priced in HKD are converted before any ratio, and a missing rate leaves the line out; `OperatingRevenue` is used when `TotalRevenue` is empty; a missing debt figure is left out, listed, and the part still scales to 30.
 - [ ] Implement. `figures` refreshes a fifth of the shares on each weekday; scores are recalculated after each price run from saved figures. Expect a pass. Commit.
 
 ### Task 5: Run it from the app
