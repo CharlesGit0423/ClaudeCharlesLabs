@@ -15,7 +15,7 @@ await app.listen({ port: config.port, host: '0.0.0.0' }).catch((e) => {
   process.exit(1);
 });
 console.log(`Family Wealth Copilot is running at ${config.appUrl}`);
-console.log(config.anthropicKey ? 'Claude is on.' : 'Claude is off: ANTHROPIC_API_KEY is empty in .env.');
+console.log(config.anthropicKey ? 'Claude is on.' : 'Claude is off. To turn it on, close this window and run: npm run claude');
 
 // Hourly worker. Every job is idempotent, so restarts and overlaps are harmless.
 let busy = false;

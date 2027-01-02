@@ -40,7 +40,8 @@ export async function dashboard(c: Db, x: Ctx, month = monthStart(x.today)) {
   const smoothed = round2(pick(cur, (r) => exp(r) && !r.sunk) + contrib);
   const fixed = pick(cur, (r) => exp(r) && r.is_fixed && !r.sunk), variable = pick(cur, (r) => exp(r) && !r.is_fixed && !r.sunk);
 
-  const active = p3.filter((m) => rows.some((r) => r.month === m)), avg = (f: (r: any) => boolean) => active.length ? round2(active.reduce((a, m) => a + pick(m, f), 0) / active.length) : null;
+  // A first month that started late would pull every average down, so it is used only when there is no fuller one.
+  const first = (await c.query('select min(txn_date) d from v_ledger')).rows[0].d as string | null, seen = p3.filter((m) => rows.some((r) => r.month === m)), whole = seen.filter((m) => first! <= addDays(m, 6)), active = whole.length ? whole : seen, avg = (f: (r: any) => boolean) => active.length ? round2(active.reduce((a, m) => a + pick(m, f), 0) / active.length) : null;
   const dayShare = isNow ? Number(x.today.slice(8)) / daysInMonth(cur) : 1;
   const avgVar = avg((r) => exp(r) && !r.is_fixed && !r.sunk), pace = avgVar ? round2(variable / (avgVar * dayShare)) : null;
   // Early in the month pay may not have arrived yet, so fall back to the usual monthly income.
@@ -54,9 +55,10 @@ export async function dashboard(c: Db, x: Ctx, month = monthStart(x.today)) {
 
   const cats = [...new Set(rows.filter(exp).map((r) => `${r.g}|${r.cat}`))].map((k) => {
     const [g, cat] = k.split('|'), f = (r: any) => exp(r) && r.g === g && r.cat === cat;
-    const now = pick(cur, f), a = avg(f);
-    return { group: g, category: cat, now, average: a, change: a === null ? null : round2(now - a) };
-  }).filter((k) => k.now || k.average).sort((a, b) => b.now - a.now);
+    // One-offs are left out of "usual", and shown separately.
+    const now = pick(cur, f), usual = (r: any) => f(r) && !r.irr, a = avg(usual);
+    return { group: g, category: cat, now, average: a, change: a === null ? null : round2(now - a), past: active.map((m) => ({ month: m, amount: pick(m, usual) })), oneOffs: round2(active.reduce((t, m) => t + pick(m, (r) => f(r) && r.irr), 0)) };
+  }).filter((k) => k.now || k.average || k.oneOffs).sort((a, b) => Math.max(b.now, b.average ?? 0) - Math.max(a.now, a.average ?? 0));
 
   const fam = (r: any) => r.type === 'family', family = { total: pick(cur, fam), items: [...new Set<string>(rows.filter(fam).map((r) => r.cat))].map((cat) => ({ name: cat, now: pick(cur, (r) => fam(r) && r.cat === cat) })).filter((f) => f.now).sort((a, b) => b.now - a.now) };
 
@@ -79,7 +81,7 @@ export async function dashboard(c: Db, x: Ctx, month = monthStart(x.today)) {
   if (!funds.length) acts.push({ weight: 30, title: 'Set up a sinking fund', detail: 'Spread yearly bills such as car insurance over 12 months.', link: '/plans' });
   acts.push({ weight: 5, title: 'Import this month’s card statement', detail: 'It confirms your entries and catches anything missing.', link: '/import' });
 
-  return { month: cur, isNow, income, baselineIncome, family, outflow, smoothedOutflow: smoothed, net: round2(income - outflow), savingsRate, fixedRatio, sinkingReadiness: sinking, pace, runwayMonths, health, trend, categories: cats, funds, netWorth: nw, pending, actions: acts.sort((a, b) => b.weight - a.weight).slice(0, 3).map(({ weight, ...a }) => a) };
+  return { month: cur, isNow, income, baselineIncome, family, outflow, smoothedOutflow: smoothed, net: round2(income - outflow), savingsRate, fixedRatio, sinkingReadiness: sinking, pace, runwayMonths, health, trend, averageMonths: [...active].reverse(), categories: cats, funds, netWorth: nw, pending, actions: acts.sort((a, b) => b.weight - a.weight).slice(0, 3).map(({ weight, ...a }) => a) };
 }
 export async function saveSnapshot(c: Db, x: Ctx, d: Awaited<ReturnType<typeof dashboard>>) {
   if (d.isNow) await c.query(`insert into monthly_health_snapshots (user_id, month, score, status, net_worth_sgd, metrics) values ($1,$2,$3,$4,$5,$6)
