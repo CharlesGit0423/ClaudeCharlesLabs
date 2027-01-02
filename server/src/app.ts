@@ -28,6 +28,7 @@ import { auditPolicies, challenge } from './advisor.ts';
 import { afterPolicy, beforePolicy, CASH_RAILS, CATEGORIES, FREQ, linkFund, loadInsurance, RAILS, rollup } from './insurance.ts';
 import { llmEnabled } from './llm.ts';
 import { linkAction, markPaid, snooze, validPushEndpoint } from './reminders.ts';
+import { tradeguardRoutes } from './tradeguard/routes.ts';
 import { addMonths, AppError, merchantKey, monthsBetween, monthStart, nextOccurrence, round2 } from './util.ts';
 import { arbitrage, instalment, loanAdvice, netWorth, propertyReport, settings } from './wealth.ts';
 
@@ -131,6 +132,7 @@ async function api(app: FastifyInstance) {
 
   await app.register(async (r) => {
     r.addHook('preHandler', requireUnlocked);
+    await r.register(tradeguardRoutes, { prefix: '/v1/tradeguard' });
 
     for (const [table, def] of Object.entries(CRUD)) {
       const path = def.path ?? `/${table.replace(/_/g, '-')}`;

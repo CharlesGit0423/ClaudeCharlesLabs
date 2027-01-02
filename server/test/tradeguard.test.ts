@@ -1,7 +1,8 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { asReader, asSystem, asUser, type Ctx } from '../src/db.ts';
 import { dueRuns, lastRuns, runDue, runWorker, setWorker, workerState, type Kind } from '../src/tradeguard/worker.ts';
-import { boot, family, today, type Client } from './helpers.ts';
+import { boot, client, family, today, type Client } from './helpers.ts';
 
 let admin: Client, member: Client, A: Ctx, M: Ctx;
 beforeAll(boot);
@@ -88,5 +89,78 @@ describe('running the worker', () => {
     stub('process.exit(0)'); await runDue();
     const { rows: [r] } = await asSystem((c) => c.query(`select error, finished_at from tg_runs where kind = 'asia'`)); expect(r.error).toContain('stopped'); expect(r.finished_at).toBeTruthy();
     expect(await lastRuns()).toMatchObject({ asia: null });
+  });
+});
+
+describe('API', () => {
+  const T = '/v1/tradeguard', parts = { parts: [{ part: 'Trend', points: 40, max: 40, lines: [] }], missing: [] };
+  const share = (symbol: string, market: string, currency: string, o: { score?: number | null; volume?: number; last?: string; close?: number } = {}) => asSystem(async (c) => {
+    const { score = 50, volume = 1e6, last = '2026-12-30', close = 10 } = o;
+    await c.query(`insert into tg_instruments (symbol, name, market, currency) values ($1, $1 || ' Ltd', $2, $3)`, [symbol, market, currency]);
+    await c.query(`insert into tg_prices select $1, $2::date - n, $3, $3, $3, $3, $3, $4 from generate_series(0, 219) n`, [symbol, last, close, volume]);
+    for (const rule of ['trade', 'long']) await c.query(`insert into tg_scores (symbol, trade_date, rule, score, status, regime, parts) values ($1, $2, $3, $4, $5, 'trending', $6)`, [symbol, last, rule, score, score === null ? 'not_enough_data' : 'ok', parts]);
+  });
+  const accept = () => admin('POST', `${T}/accept`);
+  afterEach(() => setWorker(null));
+
+  it('needs sign-in everywhere, then the disclaimer', async () => {
+    const id = crypto.randomUUID(), all = [['GET', '/status'], ['POST', '/accept'], ['GET', '/markets/SG/top-setups'], ['GET', '/shares/D05.SI'], ['GET', '/shares/D05.SI/prices'], ['POST', '/shares'], ['GET', '/watchlists'], ['POST', '/watchlists'], ['PATCH', `/watchlists/${id}`], ['DELETE', `/watchlists/${id}`], ['POST', `/watchlists/${id}/items`], ['DELETE', `/watchlists/${id}/items/D05.SI`], ['POST', '/refresh']] as const;
+    for (const [m, u] of all) await client()(m, T + u, undefined, 401);
+    for (const [m, u] of all.slice(2)) expect((await admin(m, T + u, undefined, 403)).code).toBe('disclaimer');
+    expect((await admin('GET', `${T}/status`)).accepted).toBe(false); await accept(); expect((await admin('GET', `${T}/status`)).accepted).toBe(true);
+    await admin('GET', `${T}/watchlists`); await member('GET', `${T}/watchlists`, undefined, 403); // each person accepts for themselves
+  });
+  it('lists the best setups of a market', async () => {
+    await accept(); await asSystem((c) => c.query(`insert into tg_fx values ('HKD', '2026-12-30', 0.17, 'x')`));
+    await share('0002.HK', 'HK', 'HKD', { score: 70 }); await share('0001.HK', 'HK', 'HKD', { score: 70 }); await share('0003.HK', 'HK', 'HKD', { score: 90 });
+    await share('0004.HK', 'HK', 'HKD', { score: 99, volume: 500_000 }); // S$850,000 a day
+    await share('0005.HK', 'HK', 'HKD', { score: null }); await share('0006.HK', 'HK', 'HKD', { score: 95, last: '2026-11-01' }); await share('D05.SI', 'SG', 'SGD');
+    const r = await admin('GET', `${T}/markets/HK/top-setups?min_score=60`);
+    expect(r).toMatchObject({ market: 'HK', as_of_date: '2026-12-30', disclaimer_tag: 'INFORMATIVE_ONLY' });
+    expect(r.items.map((i: any) => i.symbol)).toEqual(['0003.HK', '0001.HK', '0002.HK']); expect(r.items[0]).toMatchObject({ close_native: 10, close_sgd: 1.7, setup_score: 90 });
+    expect((await admin('GET', `${T}/markets/HK/top-setups?limit=1&rule=long`)).items).toHaveLength(1);
+    expect((await admin('GET', `${T}/markets/JP/top-setups`))).toMatchObject({ as_of_date: null, items: [] });
+    await admin('GET', `${T}/markets/XX/top-setups`, undefined, 400);
+  });
+  it('shows a share with its working and averages', async () => {
+    await accept(); await share('D05.SI', 'SG', 'SGD');
+    expect(await admin('GET', `${T}/shares/D05.SI`)).toMatchObject({ symbol: 'D05.SI', close_native: 10, scores: { trade: { score: 50, parts: parts.parts }, long: { score: 50 } } });
+    const p = await admin('GET', `${T}/shares/D05.SI/prices`); expect(p).toHaveLength(220); expect(p[0]).toMatchObject({ sma200: null, ema21: null }); expect(p.at(-1)).toMatchObject({ date: '2026-12-30', close: 10, sma50: 10, sma200: 10, ema21: 10 });
+    await admin('GET', `${T}/shares/ZZZ`, undefined, 404);
+  });
+  it('adds a share only when it can be confirmed', async () => {
+    await accept(); setWorker([process.execPath, '-e', 'process.exit(4)']);
+    await admin('POST', `${T}/shares`, { symbol: 'NOPE' }, 422); await admin('POST', `${T}/shares`, { symbol: 'x;rm' }, 400);
+    await share('0700.HK', 'HK', 'HKD'); expect(await admin('POST', `${T}/shares`, { symbol: '700.hk' })).toMatchObject({ symbol: '0700.HK' });
+  });
+  it('keeps watchlists', async () => {
+    await accept(); await member('POST', `${T}/accept`); await share('D05.SI', 'SG', 'SGD', { score: 81 });
+    const w = await member('POST', `${T}/watchlists`, { name: 'Banks' });
+    await member('POST', `${T}/watchlists/${w.id}/items`, { symbol: 'D05.SI', rule: 'long', note: 'Dividend' }); await member('POST', `${T}/watchlists/${w.id}/items`, { symbol: 'D05.SI', rule: 'long', note: 'Yield' });
+    await member('POST', `${T}/watchlists/${w.id}/items`, { symbol: 'NOPE' }, 404);
+    expect((await member('GET', `${T}/watchlists`))[0]).toMatchObject({ name: 'Banks', mine: true, items: [{ symbol: 'D05.SI', note: 'Yield', rule: 'long', score: 81, close_native: 10 }] });
+    expect((await admin('GET', `${T}/watchlists`))[0]).toMatchObject({ mine: false, owner: 'Member' });
+    await admin('PATCH', `${T}/watchlists/${w.id}`, { name: 'X' }, 404); await admin('DELETE', `${T}/watchlists/${w.id}/items/D05.SI`, undefined, 404); await admin('POST', `${T}/watchlists/${w.id}/items`, { symbol: 'D05.SI' }, 404);
+    await member('PATCH', `${T}/watchlists/${w.id}`, { name: 'Local banks' }); await member('DELETE', `${T}/watchlists/${w.id}/items/D05.SI`);
+    expect((await member('GET', `${T}/watchlists`))[0]).toMatchObject({ name: 'Local banks', items: [] }); await member('DELETE', `${T}/watchlists/${w.id}`);
+  });
+  it('limits refreshing to once in 10 minutes', async () => {
+    await accept(); setWorker([process.execPath, '-e', '']); await admin('POST', `${T}/refresh`);
+    await asSystem((c) => c.query(`insert into tg_runs (kind) values ('asia')`)); await admin('POST', `${T}/refresh`, undefined, 429);
+    await vi.waitFor(() => expect(workerState()).toBe('ready'), 5000); setWorker(['/nowhere/python']); await asSystem((c) => c.query('truncate tg_runs')); await admin('POST', `${T}/refresh`, undefined, 503);
+  });
+  it('reports how fresh each market is', async () => {
+    await share('D05.SI', 'SG', 'SGD'); await asSystem((c) => c.query(`insert into tg_runs (kind, finished_at, ok, failed) values ('asia', now(), 1, '{"A17U.SI":"no data"}')`));
+    const s = await admin('GET', `${T}/status`); expect(s.markets.SG).toMatchObject({ as_of_date: '2026-12-30', shares: 1 }); expect(s.markets.JP.as_of_date).toBeNull(); expect(s.runs.asia).toMatchObject({ ok: 1, failed: { 'A17U.SI': 'no data' } });
+  });
+  it('never tells anyone to buy, sell or hold', async () => {
+    await accept(); await share('D05.SI', 'SG', 'SGD');
+    for (const u of ['/status', '/markets/SG/top-setups', '/shares/D05.SI', '/watchlists']) expect(JSON.stringify(await admin('GET', T + u))).not.toMatch(/\b(buy|sell|hold)\b/i);
+  });
+});
+describe('wording', () => {
+  it('has no instruction to trade in the screens or the scores', () => {
+    const disclaimer = /const DISCLAIMER = .*;\n/;
+    for (const f of ['web/src/tradeguard.tsx', 'worker/tradeguard/trade_score.py', 'worker/tradeguard/long_score.py']) expect(readFileSync(f, 'utf8').replace(disclaimer, ''), f).not.toMatch(/\b(buy|sell|hold)\b/i);
   });
 });
