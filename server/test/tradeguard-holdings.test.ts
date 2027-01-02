@@ -173,6 +173,9 @@ describe('trades', () => {
     expect(await trade({ fees_sgd: undefined, units: 1 })).toMatchObject({ fees_sgd: 5 });
     setMarketAdapter(null); try { await inst('0005.HK', 'HK', 'HKD'); await sys(`delete from fx_rate_cache where base = 'HKD'`); expect((await trade({ symbol: '0005.HK', fx_rate: undefined }, 422)).code).toBe('fx_unavailable'); } finally { fakeMarket(); }
   });
+  it('values a holding at today’s rate at once, even when only an old one was saved', async () => {
+    await inst('0005.HK', 'HK', 'HKD'); await prices('0005.HK', [100, 100]); await trade({ symbol: '0005.HK', date: '2024-03-01', units: 1, fx_rate: .17 }); expect(await net()).toBe(130); // the fake market says 1.3 today
+  });
   it('keeps a trade and a long-term holding of one share apart', async () => {
     const a = await trade(), b = await trade({ tag: 'long' }); expect(b.holding_id).not.toBe(a.holding_id); expect((await list()).items).toHaveLength(2);
     await admin('PATCH', `${T}/holdings/${a.holding_id}`, { tag: 'long' }, 409); await admin('DELETE', `${T}/holdings/${b.holding_id}`);

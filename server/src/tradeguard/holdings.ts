@@ -117,6 +117,7 @@ export async function holdingRoutes(r: FastifyInstance) {
     if (!i || (!i.full_history && diffDays(x.today, date) > 400)) { await runWorker('share', symbol); i = await findShare(x, symbol); }
     if (i.currency !== a.currency) throw new AppError(422, `${i.name} is priced in ${i.currency}, but Wealth has it in ${a.currency}. Correct the currency and prices under Wealth first.`);
     const fx = b.fx_rate ?? (await fxToSgd(a.currency, date)).rate;
+    await todaysRate(x, a.currency);
     return asUser(x, async (c) => {
       // The units in Wealth are today's, so an earlier opening date is put in the units of that day.
       const later = (await c.query(`select value from tg_actions where symbol = $1 and kind = 'split' and action_date > $2 and action_date <= current_date + 1`, [symbol, date])).rows.reduce((m, s) => m * s.value, 1);
@@ -127,10 +128,13 @@ export async function holdingRoutes(r: FastifyInstance) {
     });
   });
 
+  /** A first share in HKD or JPY would otherwise be valued at the rate of an old trade until the next hourly refresh. */
+  const todaysRate = (x: Ctx, currency: string) => fxToSgd(currency, x.today).catch(() => null);
   const save = async (x: Ctx, body: unknown, keep: boolean) => {
     const b = Trade.parse(body), notes: string[] = []; past(x, b.date); let i = await findShare(x, b.symbol);
     if (!i.full_history && diffDays(x.today, b.date) > 400) try { await runWorker('share', b.symbol); i = await findShare(x, b.symbol); } catch { notes.push('Splits from before last year could not be checked yet. They are added when prices next update.'); }
     const fx = b.fx_rate ?? (await fxToSgd(i.currency, b.date)).rate;
+    await todaysRate(x, i.currency);
     const go = () => asUser(x, async (c) => { const out = await record(c, x, b, i, fx, notes); if (!keep) throw new Rollback(out); return out; });
     try { return await go().catch((e) => { if (e.code === '23505') return go(); throw e; }); } // two first purchases at once: the second joins the first
     catch (e) { if (e instanceof Rollback) return e.out; throw e; }
