@@ -13,7 +13,12 @@ import { Copilot, Plans, Radar, Settings, Wealth } from './more';
 import { Icon, MeCtx, Toast, type Me } from './ui';
 import './style.css';
 
-const NAV = [['/', 'Home', 'home', 1], ['/transactions', 'Transactions', 'list', 1], ['/import', 'Import', 'upload', 1], ['/cards', 'Card bills', 'card', 0], ['/plans', 'Plans', 'cycle', 0], ['/forecast', 'Forecast', 'trend', 0], ['/radar', 'Bill radar', 'bell', 0], ['/wealth', 'Wealth', 'wealth', 1], ['/tradeguard', 'TradeGuard', 'candles', 0], ['/loans', 'Loan checks', 'scale', 0], ['/insurance', 'Insurance', 'shield', 0], ['/retirement', 'Retirement', 'sun', 0], ['/ask', 'Ask', 'chat', 0], ['/settings', 'Settings', 'cog', 0]] as const;
+/** The 1s are the tabs along the bottom of a phone; the rest are under More. */
+const NAV = [['', [['/', 'Home', 'home', 1]]],
+  ['Day to day', [['/transactions', 'Transactions', 'list', 1], ['/import', 'Import', 'upload', 1], ['/cards', 'Card bills', 'card', 0], ['/radar', 'Bill radar', 'bell', 0]]],
+  ['Planning', [['/plans', 'Plans', 'cycle', 0], ['/forecast', 'Forecast', 'trend', 0], ['/insurance', 'Insurance', 'shield', 0], ['/retirement', 'Retirement', 'sun', 0]]],
+  ['Growing money', [['/wealth', 'Wealth', 'wealth', 1], ['/tradeguard', 'TradeGuard', 'candles', 0], ['/loans', 'Loan checks', 'scale', 0]]],
+  ['Help and setup', [['/ask', 'Ask', 'chat', 0], ['/settings', 'Settings', 'cog', 0]]]] as const;
 const IDLE_MS = 15 * 60e3;
 
 function App() {
@@ -31,6 +36,7 @@ function App() {
   useEffect(() => { document.querySelector('main')?.scrollIntoView?.(); }, [loc]);
 
   const here = (h: string) => loc === h || h === '/tradeguard' && loc.startsWith('/tradeguard/');
+  const inMore = loc === '/more' || NAV.some(([, items]) => items.some(([h, , , major]) => !major && here(h)));
   const page = () => {
     if (loc === '/reminder') return <ReminderLink />;
     if (loc === '/reset-password') return <ResetPassword onDone={check} />;
@@ -39,9 +45,9 @@ function App() {
     if (me === 'offline') return <OfflineCapture retry={check} />;
     if (!me) return <SignIn onDone={check} />;
     if (me.locked) return <Lock me={me} onDone={check} />;
-    return <MeCtx.Provider value={{ me, refresh: check }}><div className="shell"><nav aria-label="Main"><div className="brand">{me.household}<small>{me.name}</small></div>{NAV.map(([h, l, i, major]) => <Link key={h} href={h} className={`${here(h) ? 'on' : ''}${major ? '' : ' minor'}`} aria-current={here(h) ? 'page' : undefined}><Icon n={i} />{l}</Link>)}<Link href="/more" className={`only-m ${loc === '/more' ? 'on' : ''}`}><Icon n="more" />More</Link></nav>
+    return <MeCtx.Provider value={{ me, refresh: check }}><div className="shell"><nav aria-label="Main"><div className="brand">{me.household}<small>{me.name}</small></div>{NAV.map(([g, items]) => <div key={g} className="navg" role={g ? 'group' : undefined} aria-label={g || undefined}>{g && <p aria-hidden="true">{g}</p>}{items.map(([h, l, i, major]) => <Link key={h} href={h} className={`${here(h) ? 'on' : ''}${major ? '' : ' minor'}`} aria-current={here(h) ? 'page' : undefined}><Icon n={i} />{l}</Link>)}</div>)}<Link href="/more" className={`only-m ${inMore ? 'on' : ''}`} aria-current={loc === '/more' ? 'page' : inMore ? 'true' : undefined}><Icon n="more" />More</Link></nav>
       <main><Switch><Route path="/" component={Home} /><Route path="/transactions" component={Transactions} /><Route path="/import" component={Import} /><Route path="/cards" component={CardBills} /><Route path="/plans" component={Plans} /><Route path="/radar" component={Radar} /><Route path="/wealth" component={Wealth} /><Route path="/forecast" component={Forecast} /><Route path="/loans" component={Loans} /><Route path="/tradeguard/*?" component={TradeGuard} /><Route path="/insurance" component={Insurance} /><Route path="/retirement" component={Retirement} /><Route path="/protection"><Redirect to="/insurance" replace /></Route><Route path="/ask" component={Copilot} /><Route path="/settings" component={Settings} />
-        <Route path="/more"><h1>More</h1><nav className="card more" aria-label="More">{NAV.filter((n) => !n[3]).map(([h, l, i]) => <Link key={h} href={h}><Icon n={i} />{l}</Link>)}</nav></Route><Route><h1>Page not found</h1><p><Link href="/">Go home</Link></p></Route></Switch></main></div></MeCtx.Provider>;
+        <Route path="/more"><h1>More</h1>{NAV.filter(([g]) => g).map(([g, items]) => <nav className="card more" aria-label={g} key={g}><h2>{g}</h2>{items.filter((n) => !n[3]).map(([h, l, i]) => <Link key={h} href={h}><Icon n={i} />{l}</Link>)}</nav>)}</Route><Route><h1>Page not found</h1><p><Link href="/">Go home</Link></p></Route></Switch></main></div></MeCtx.Provider>;
   };
   return <Toast.Provider value={toast}>{page()}{t && <div className="toast" role="status">{t.m}{t.undo && <button onClick={() => { t.undo!(); setT(null); }}>Undo</button>}</div>}</Toast.Provider>;
 }

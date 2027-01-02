@@ -201,13 +201,13 @@ async function api(app: FastifyInstance) {
 
     // ── Transactions ──
     r.get('/transactions', async (req) => {
-      const q = z.object({ status: z.enum(['posted', 'pending_review']).optional(), month: DateStr.optional(), q: z.string().max(100).optional(), account: Id.optional(), kind: z.enum(['account', 'card']).optional(), offset: z.coerce.number().int().min(0).default(0) }).parse(req.query);
+      const q = z.object({ status: z.enum(['posted', 'pending_review']).optional(), month: DateStr.optional(), q: z.string().max(100).optional(), account: Id.optional(), kind: z.enum(['account', 'card']).optional(), offset: z.coerce.number().int().min(0).default(0), limit: z.coerce.number().int().min(1).max(5000).default(200) }).parse(req.query);
       return asReader(req.ctx, async (c) => withBills(c, (await c.query(
         `select t.*, k.name as category, k.group_name, a.name || coalesce(' ••' || a.last4, '') as account, b.name || coalesce(' ••' || b.last4, '') as transfer_account, b.currency as transfer_currency, u.display_name as owner, p.months as plan_months
          from transactions t left join categories k on k.id = t.category_id left join accounts a on a.id = t.account_id left join accounts b on b.id = t.transfer_account_id join users u on u.id = t.owner_id left join installment_plans p on p.id = t.installment_plan_id
          where ($1::text is null or t.status = $1) and ($2::date is null or date_trunc('month', t.txn_date) = date_trunc('month', $2::date)) and ($3::text is null or strpos(lower(t.description), lower($3)) > 0) and ($4::uuid is null or t.account_id = $4 or t.transfer_account_id = $4)
            and ($6::text is null or (a.kind = 'credit_card') = ($6 = 'card') or (b.kind = 'credit_card') = ($6 = 'card'))
-         order by t.status, t.txn_date desc, t.created_at desc limit 200 offset $5`, [q.status ?? null, q.month ?? null, q.q || null, q.account ?? null, q.offset, q.kind ?? null])).rows as any[]));
+         order by t.status, t.txn_date desc, t.created_at desc, t.id limit $7 offset $5`, [q.status ?? null, q.month ?? null, q.q || null, q.account ?? null, q.offset, q.kind ?? null, q.limit])).rows as any[]));
     });
     r.post('/transactions', async (req) => { const b = TxnInput.parse(req.body), fx = await resolveTransaction(req.ctx, b); return asUser(req.ctx, (c) => createTransaction(c, req.ctx, b, fx)); });
     /** Market rate for one unit of `from`, in `to`. */

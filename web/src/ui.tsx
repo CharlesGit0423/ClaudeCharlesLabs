@@ -29,7 +29,7 @@ export function Dialog({ title, onClose, children }: { title: string; onClose: (
 
 export type Field = { k: string; label: string | ((v: any) => string); type?: 'text' | 'number' | 'date' | 'select' | 'check' | 'email' | 'password' | 'multi' | 'area'; opts?: [string, string][] | { group: string; items: [string, string][] }[]; hint?: string | ((v: any) => string); /** Other values to change when this one does. */ on?: (v: any) => any; optional?: boolean; def?: any; show?: (v: any) => boolean; attrs?: Record<string, any> };
 /** Small form engine: numbers are sent as numbers, blank optional fields as null. */
-export function Form({ fields, initial = {}, submit, onSubmit, extra }: { fields: Field[]; initial?: any; submit: string; onSubmit: (v: any) => Promise<unknown>; extra?: (v: any, set: (p: any) => void) => ReactNode }) {
+export function Form({ fields, initial = {}, submit, onSubmit, extra, quiet }: { fields: Field[]; initial?: any; submit: string; /** Outlined, where another form on the page is the main one. */ quiet?: boolean; onSubmit: (v: any) => Promise<unknown>; extra?: (v: any, set: (p: any) => void) => ReactNode }) {
   const [v, set] = useState<any>(() => Object.fromEntries(fields.map((f) => [f.k, initial[f.k] ?? f.def ?? (f.type === 'check' ? false : f.type === 'multi' ? [] : '')])));
   const [err, setErr] = useState(''), [busy, setBusy] = useState(false), uid = useId();
   const up = (p: any) => set((o: any) => { const n = { ...o, ...p }, f = fields.find((f) => f.on && f.k in p); return f ? { ...n, ...f.on!(n) } : n; }), text = (s: any) => typeof s === 'function' ? s(v) as string : s as string;
@@ -50,7 +50,7 @@ export function Form({ fields, initial = {}, submit, onSubmit, extra }: { fields
         {f.hint && <small id={id + 'h'}>{f.hint}</small>}</div>;
     })}
     {extra?.(v, up)}
-    <Err>{err}</Err><button className="primary" disabled={busy}>{busy ? 'Saving…' : submit}</button>
+    <Err>{err}</Err><button className={quiet ? 'add submit' : 'primary submit'} disabled={busy}>{busy ? 'Saving…' : submit}</button>
   </form>;
 }
 export const Options = ({ opts }: { opts: NonNullable<Field['opts']> }) => <>{opts.map((o) => Array.isArray(o) ? <option key={o[0]} value={o[0]}>{o[1]}</option> : <optgroup key={o.group} label={o.group}>{o.items.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</optgroup>)}</>;

@@ -564,6 +564,20 @@ it('filters transactions by accounts or cards', async () => {
   expect(await names('kind=account')).toEqual(['Giro', 'Pay card']); expect(await names('kind=card')).toEqual(['Pay card', 'Shop']); expect(await names(`account=${id(bank)}`)).toEqual(['Giro', 'Pay card']); expect(await names('')).toHaveLength(4);
 });
 
+it('returns as many transactions as asked for, in a steady order', async () => {
+  const me = await admin('GET', '/auth/me'), hh = (await asSystem((c) => c.query('select id from households'))).rows[0].id;
+  await asSystem((c) => c.query(`insert into transactions (household_id, owner_id, category_id, type, status, txn_date, description, original_amount, original_currency, fx_rate_to_sgd, converted_sgd_amount) select $1, $2, $4, 'expense', 'posted', $3, 'Row ' || n, 1, 'SGD', 1, 1 from generate_series(1, 260) n`, [hh, me.id, today, cat('Grocery')]));
+  const ids = async (q: string) => (await admin('GET', `/transactions?${q}`)).map((t: any) => t.id), all = await ids('limit=300');
+  expect(all).toHaveLength(260); expect(await ids('')).toHaveLength(200); expect(await ids('limit=51')).toEqual(all.slice(0, 51)); expect(await ids('limit=100&offset=51')).toEqual(all.slice(51, 151));
+  await admin('GET', '/transactions?limit=0', undefined, 400);
+});
+
+it('words a sinking fund that is behind in plain money and dates', async () => {
+  await admin('POST', '/sinking-funds', { name: 'Quit rent', target_amount: 1200, currency: 'MYR', saved_amount: 0, due_date: day(20), cadence_months: 12, auto_contribute: false });
+  const a = (await admin('GET', '/dashboard')).actions.find((x: any) => x.title === 'Top up Quit rent');
+  expect(a.detail).toMatch(/^RM[\d,]+ behind\. Due \d{1,2} [A-Z][a-z]{2,3} \d{4}\.$/);
+});
+
 describe('challenge my plan', () => {
   it('tests a plan against the forecast without changing anything', async () => {
     await account(admin, { name: 'DBS', kind: 'bank', opening_balance: 50000 }); await admin('PATCH', '/settings', { cashFloor: 20000 }); const snap = async () => (await admin('GET', '/export?format=json')).accounts.length + (await admin('GET', '/transactions')).length, n = await snap();

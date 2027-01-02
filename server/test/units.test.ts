@@ -14,6 +14,7 @@ import { parseChart } from '../src/market.ts';
 import { parseAmount, parseDate, parseStatement } from '../src/parse.ts';
 import { dueOffset } from '../src/reminders.ts';
 import { addMonths, merchantKey, nextOccurrence, round2, signLink, verifyLink } from '../src/util.ts';
+import { behind, byDay } from '../../web/src/group.ts';
 import { arbitrage, balanceAfter, eirPct, growthFromHistory, holdVsSell, instalment, loanAdvice } from '../src/wealth.ts';
 
 const T = '2026-12-23';
@@ -205,4 +206,20 @@ describe('advisers', () => {
   });
   it('works out ages on and around a birthday', () => { expect(ageOn('2016-05-10', '2026-05-09')).toBe(9); expect(ageOn('2016-05-10', '2026-05-10')).toBe(10); expect(ageOn('2016-05-10', '2026-04-30')).toBe(9); expect(ageOn(null, '2026-05-09')).toBeNull(); });
   it('says what to do when Claude fails', () => { expect(explain({ status: 401, message: 'invalid x-api-key' })).toMatch(/API key/); expect(explain({ status: 400, message: 'Your credit balance is too low' })).toMatch(/credit/); expect(explain(new Error('Connection error.'))).toMatch(/internet/); });
+});
+
+describe('screen helpers', () => {
+  const t = (txn_date: string, sgd: number, o = {}) => ({ txn_date, converted_sgd_amount: sgd, type: 'expense', status: 'posted', is_installment_parent: false, ...o });
+  it('groups entries by day, drafts apart, and adds up only what was spent', () => {
+    const draft = t('2026-12-15', 165, { status: 'pending_review' }), g = byDay([draft, t('2027-01-02', 10.1), t('2027-01-02', 20.2), t('2027-01-02', 900, { type: 'transfer' }), t('2027-01-02', 50, { type: 'income' }), t('2027-01-02', 1200, { is_installment_parent: true }), t('2027-01-01', 5)], false);
+    expect(g.drafts).toEqual([draft]); expect(g.days.map((d) => [d.date, d.rows.length, d.spent])).toEqual([['2027-01-02', 5, 30.3], ['2027-01-01', 1, 5]]);
+  });
+  it('gives no total for a last day that may be cut off', () => {
+    expect(byDay([t('2027-01-02', 10), t('2027-01-01', 5)], true).days.map((d) => d.spent)).toEqual([10, null]);
+    expect(byDay([], true)).toEqual({ drafts: [], days: [] });
+  });
+  it('says how far a sinking fund is behind its plan', () => {
+    expect(behind({ expected: 521.4, saved_amount: 521.4 })).toBe(0); expect(behind({ expected: 500, saved_amount: 620 })).toBe(0);
+    expect(behind({ expected: 500.5, saved_amount: 500.2 })).toBe(0); expect(behind({ expected: 604, saved_amount: 0 })).toBe(604);
+  });
 });
