@@ -8,6 +8,7 @@
   },
   "scripts": {
     "setup": "tsx scripts/setup.ts",
+    "setup:trade": "tsx scripts/setup-trade.ts",
     "migrate": "tsx --env-file-if-exists=.env server/src/migrate.ts",
     "seed:demo": "tsx --env-file-if-exists=.env scripts/seed-demo.ts",
     "dev": "tsx watch --env-file-if-exists=.env server/src/main.ts",
@@ -15,7 +16,8 @@
     "build": "vite build",
     "start": "tsx --env-file-if-exists=.env server/src/main.ts",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:worker": "worker/.venv/bin/python -m pytest -q -c worker/pytest.ini --rootdir worker worker/tests"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.25.0",

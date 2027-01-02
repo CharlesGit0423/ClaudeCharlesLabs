@@ -12,6 +12,7 @@ create table tg_instruments (
   currency text not null check (currency ~ '^[A-Z]{3}$'),
   lot_size int not null default 1 check (lot_size > 0),
   sector text,
+  industry text,
   in_universe boolean not null default false, -- a member of the market's index list
   active boolean not null default true,
   listed_source text,
@@ -54,7 +55,7 @@ create table tg_scores (
   status text not null check (status in ('ok','not_enough_data')),
   regime text check (regime in ('trending','sideways')),
   valuation_label text check (valuation_label in ('Margin of Safety','Fair','Momentum Only')),
-  parts jsonb not null default '[]',
+  parts jsonb not null default '{}',
   primary key (symbol, trade_date, rule),
   check ((status = 'ok') = (score is not null))
 );
