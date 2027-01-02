@@ -182,6 +182,6 @@ describe('after the review', () => {
 describe('wording', () => {
   it('has no instruction to trade in the screens or the scores', () => {
     const disclaimer = /const DISCLAIMER = .*;\n/;
-    for (const f of ['web/src/tradeguard.tsx', 'web/src/pricechart.tsx', 'worker/tradeguard/sync.py', 'worker/tradeguard/fetch.py', 'worker/tradeguard/trade_score.py', 'worker/tradeguard/long_score.py']) expect(readFileSync(f, 'utf8').replace(disclaimer, ''), f).not.toMatch(/\b(buy|sell|hold)\b/i);
+    for (const f of ['web/src/tradeguard.tsx', 'web/src/holdings.tsx', 'server/src/tradeguard/holdings.ts', 'web/src/pricechart.tsx', 'worker/tradeguard/sync.py', 'worker/tradeguard/fetch.py', 'worker/tradeguard/trade_score.py', 'worker/tradeguard/long_score.py']) expect(readFileSync(f, 'utf8').replace(disclaimer, ''), f).not.toMatch(/\b(buy|sell|hold)\b/i);
   });
 });

@@ -1,13 +1,13 @@
 import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import { Link, Redirect, Route, Switch, useLocation, useParams } from 'wouter';
 import { del, money, nice, patch, post, useData } from './api';
+import { Holding, Holdings, price, RULES } from './holdings';
 import { Dialog, Empty, Err, Form, Section, Tag, useToast } from './ui';
 
 const PriceChart = lazy(() => import('./pricechart'));
 // Required wording, from section 1.3 of the original specification.
 const DISCLAIMER = "Informational & Analytical Tool Only. This application provides automated technical calculations, historical data, and aggregated news strictly for general informational and educational purposes. It does not constitute financial, investment, tax, or legal advice, nor is it a recommendation, solicitation, or offer to buy, sell, or hold any security. All alerts, scores, and thresholds are generated solely from user-configured parameters and mathematical formulas without regard to any individual's financial situation or objectives. Data is sourced from third-party public feeds and may be delayed or inaccurate; corporate actions and FX figures should be independently verified with your broker. Past performance and technical setups do not guarantee future results.";
-const MARKETS = [['US', 'US'], ['SG', 'Singapore'], ['HK', 'Hong Kong'], ['JP', 'Japan']] as const, RULES = [['trade', 'Trade'], ['long', 'Long-term']] as const;
-const price = (n: number | null, cur: string) => n === null ? '–' : cur === 'JPY' ? `¥${n.toLocaleString('en-SG', { maximumFractionDigits: 1 })}` : cur === 'HKD' ? `HK$${n.toFixed(2)}` : money(n, cur);
+const MARKETS = [['US', 'US'], ['SG', 'Singapore'], ['HK', 'Hong Kong'], ['JP', 'Japan']] as const;
 const REGIME: Record<string, string> = { trending: 'Trending', sideways: 'Sideways' };
 const href = (symbol: string) => `/tradeguard/shares/${encodeURIComponent(symbol)}`;
 
@@ -24,9 +24,9 @@ export function TradeGuard() {
   const seen = encodeURIComponent(Object.values<any>(s.data?.runs ?? {}).map((r) => r.finished_at ?? '').sort().at(-1) ?? '');
   useEffect(() => { const t = setInterval(s.reload, s.data?.worker === 'running' ? 10e3 : 60e3); return () => clearInterval(t); }, [s.data?.worker]);
   const body = !s.data ? <Err>{s.error}</Err> : !s.data.accepted ? <Section title="Before you start"><p>{DISCLAIMER}</p><Err>{err}</Err><div className="chips"><button className="primary" onClick={() => post('/v1/tradeguard/accept').then(s.reload, (e) => setErr(e.message))}>I understand</button></div></Section> : <>
-    <nav className="tabs" aria-label="TradeGuard">{[['/tradeguard', 'Setups'], ['/tradeguard/watchlists', 'Watchlists']].map(([h, l]) => <Link key={h} href={h} aria-current={loc === h ? 'page' : undefined}>{l}</Link>)}</nav>
+    <nav className="tabs" aria-label="TradeGuard">{[['/tradeguard', 'Holdings'], ['/tradeguard/setups', 'Setups'], ['/tradeguard/watchlists', 'Watchlists']].map(([h, l]) => <Link key={h} href={h} aria-current={loc === h ? 'page' : undefined}>{l}</Link>)}</nav>
     <Freshness s={s.data} reload={s.reload} />
-    <Switch><Route path="/tradeguard"><Setups s={s.data} seen={seen} /></Route><Route path="/tradeguard/watchlists"><Watchlists seen={seen} /></Route><Route path="/tradeguard/shares/:symbol"><Share seen={seen} /></Route><Route><Redirect to="/tradeguard" replace /></Route></Switch></>;
+    <Switch><Route path="/tradeguard"><Holdings seen={seen} /></Route><Route path="/tradeguard/holdings/:id"><Holding seen={seen} /></Route><Route path="/tradeguard/setups"><Setups s={s.data} seen={seen} /></Route><Route path="/tradeguard/watchlists"><Watchlists seen={seen} /></Route><Route path="/tradeguard/shares/:symbol"><Share seen={seen} /></Route><Route><Redirect to="/tradeguard" replace /></Route></Switch></>;
   return <><h1>TradeGuard</h1>{body}{s.data?.accepted && <footer className="muted disclaimer"><small>{DISCLAIMER}</small></footer>}</>;
 }
 

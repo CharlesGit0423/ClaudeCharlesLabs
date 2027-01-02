@@ -5,6 +5,7 @@ const { buildApp } = await import('../server/src/app.ts');
 const { asSystem, pool } = await import('../server/src/db.ts');
 const { migrate } = await import('../server/src/migrate.ts');
 const { addDays, addMonths, monthStart } = await import('../server/src/util.ts');
+const { settle } = await import('../server/src/tradeguard/sync.ts');
 const { config } = await import('../server/src/config.ts');
 
 if (config.production) throw new Error('Demo data is for development only.');
@@ -54,6 +55,23 @@ await call('PATCH', `/v1/retirement/plans/${plan.id}`, { visibility: S, inputs: 
 await asSystem(async (c) => {
   await c.query(`insert into tg_instruments (symbol, name, market, currency) values ('D05.SI', 'DBS Group Holdings Ltd', 'SG', 'SGD'), ('0700.HK', 'Tencent Holdings Limited', 'HK', 'HKD'), ('AAPL', 'Apple Inc.', 'US', 'USD') on conflict do nothing`);
   await c.query(`with w as (insert into tg_watchlists (household_id, owner_id, name) select household_id, id, 'Demo watchlist' from users where email = 'demo@example.com' returning id) insert into tg_watchlist_items (watchlist_id, symbol, rule) select w.id, s, r from w, (values ('D05.SI', 'long'), ('0700.HK', 'trade'), ('AAPL', 'long')) v (s, r)`);
+});
+// Two invented companies, marked inactive so that nobody asks Yahoo for them.
+const at = (n: number) => new Date(Date.now() - n * 864e5).toISOString().slice(0, 10);
+await asSystem(async (c) => {
+  await c.query(`insert into tg_instruments (symbol, name, market, currency, lot_size, active, full_history) values ('DEMO-T', 'Demo Tools Inc. (invented)', 'US', 'USD', 1, false, true), ('DEMO-B', 'Demo Bank Ltd (invented)', 'SG', 'SGD', 100, false, true) on conflict do nothing`);
+  await c.query(`insert into tg_prices select s, d::date, p, p * 1.012, p * .988, p * (1 + .006 * sin(n)), p, 1000000 from (values ('DEMO-T', 40.0, .05), ('DEMO-B', 12.0, .008)) v (s, base, slope), generate_series(0, 400) n, lateral (select current_date - 400 + n as d, base + slope * n + base * .05 * sin(n / 17.0) as p) x where extract(isodow from d) < 6 on conflict do nothing`);
+  await c.query(`insert into tg_actions values ('DEMO-B', $1, 'dividend', 0.35) on conflict do nothing`, [at(60)]);
+  await c.query(`insert into tg_settings (user_id, household_id, accepted_at, spare_cash_sgd) select id, household_id, null, 20000 from users where email = 'demo@example.com' on conflict do nothing`);
+});
+const demo = await asSystem(async (c) => (await c.query(`select id, household_id from users where email = 'demo@example.com'`)).rows[0]);
+for (const [symbol, name, cur, tag, why, trades] of [
+  ['DEMO-T', 'Demo Tools', 'USD', 'trade', 'Orders fall for two quarters in a row.', [['bought', 120, 60, 53, 1.3, 5], ['bought', 70, 40, 57, 1.29, 5], ['sold', 20, 30, 61, 1.28, 5]]],
+  ['DEMO-B', 'Demo Bank', 'SGD', 'long', 'Bad loans rise above 2% and the dividend is cut.', [['bought', 200, 1000, 13.4, 1, 41]]],
+] as const) await asSystem(async (c) => {
+  const own = [demo.household_id, demo.id], { rows: [a] } = await c.query(`insert into assets (household_id, owner_id, kind, name, symbol, currency, quantity) values ($1,$2,'stock',$3,$4,$5,0) returning id`, [...own, name, symbol, cur]), { rows: [h] } = await c.query('insert into tg_holdings (household_id, owner_id, asset_id, symbol, tag, wrong_if) values ($1,$2,$3,$4,$5,$6) returning id', [...own, a.id, symbol, tag, why]);
+  for (const [kind, ago, units, price, fx, fee] of trades) await c.query('insert into tg_events (household_id, owner_id, holding_id, kind, event_date, units, price, fx_rate, fees_sgd) values ($1,$2,$3,$4,$5,$6,$7,$8,$9)', [...own, h.id, kind, at(ago), units, price, fx, fee]);
+  await settle(c, h.id);
 });
 console.log('Demo ready. Sign in with demo@example.com / demo-password-123');
 await app.close(); await pool.end();

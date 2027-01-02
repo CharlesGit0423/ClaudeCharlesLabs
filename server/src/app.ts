@@ -355,7 +355,7 @@ async function api(app: FastifyInstance) {
     r.get('/snapshots', async (req) => asReader(req.ctx, async (c) => (await c.query('select * from monthly_health_snapshots order by month desc limit 24')).rows));
     r.get('/wealth', async (req) => asReader(req.ctx, async (c) => {
       const s = await settings(c), loans = (await c.query('select * from loans order by created_at')).rows.map((l) => ({ ...l, advice: loanAdvice(l, req.ctx.today, { SORA_3M: s.sora3mPct, OPR: s.oprPct }) }));
-      return { netWorth: await netWorth(c, req.ctx.today), properties: await propertyReport(c, req.ctx.today), loans, settings: s };
+      return { netWorth: await netWorth(c, req.ctx.today), properties: await propertyReport(c, req.ctx.today), loans, settings: s, tradeguard: (await c.query('select id, asset_id from tg_holdings')).rows };
     }));
     r.post('/arbitrage', async (req) => arbitrage(z.object({ amount: Money.positive(), months: z.number().int().min(1).max(480), ratePct: Pct, rateType: z.enum(['flat', 'reducing']), fees: Pos.default(0), yieldPct: z.number().min(-100).max(100), taxPct: Pct.default(0) }).parse(req.body)));
     r.patch('/settings', { preHandler: requireAdmin }, async (req) => {
