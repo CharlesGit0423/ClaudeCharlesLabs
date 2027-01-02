@@ -56,7 +56,10 @@ def clean(data, currency, newest, stored):
     b = data.bars.dropna(); b = b[(b[['open', 'high', 'low', 'close', 'adj_close']] > 0).all(axis=1)]
     b = b[[d <= newest for d in b.index]]; b = b[~b.index.duplicated(keep='last')].sort_index()
     if b.empty: raise ValueError('Yahoo returned no usable prices')
-    if len(b) < stored / 2: raise ValueError(f'Yahoo returned only {len(b)} days; {stored} are saved')
+    if stored:
+        if b.index[-1] < stored[-1]: raise ValueError(f'Yahoo returned prices only up to {b.index[-1]}')
+        expected = [d for d in stored if d > newest - timedelta(days=410)]  # older days leave the window in the normal way
+        if len(missing := set(expected) - set(b.index)) > len(expected) * .05: raise ValueError(f'Yahoo left out {len(missing)} of {len(expected)} saved days')
     return replace(data, bars=b)
 
 
@@ -65,7 +68,7 @@ def store_prices(conn, fetcher, symbols, now, out):
     for s, data in fetcher.prices(list(symbols)).items():
         try:
             if isinstance(data, Exception): raise data
-            stored = conn.execute('select count(*) from tg_prices where symbol = %s', (s,)).fetchone()[0]
+            stored = [d for (d,) in conn.execute('select trade_date from tg_prices where symbol = %s order by 1', (s,))]
             db.replace_prices(conn, s, clean(data, symbols[s][1], last_closed_day(symbols[s][0], now), stored)); out.ok += 1
         except Exception as e: out.failed[s] = str(e)[:200] or type(e).__name__
 
@@ -75,7 +78,7 @@ def store_benchmarks(conn, fetcher, markets, now):
         m = next(m for m in markets if INDEX[m] == s)
         try:
             if isinstance(data, Exception): raise data
-            db.replace_prices(conn, s, clean(data, None, last_closed_day(m, now), 0), 'tg_benchmarks')
+            db.replace_prices(conn, s, clean(data, None, last_closed_day(m, now), []), 'tg_benchmarks')
         except Exception as e: print(f'Index {s}: {e}')
 
 
@@ -91,7 +94,7 @@ def _with_source(r): return r if isinstance(r, tuple) else (r, 'yahoo')
 def store_figures(conn, fetcher, symbols, out):
     for s, f in fetcher.figures(symbols).items():
         if isinstance(f, Exception): out.failed[s] = str(f)[:200]; continue
-        conn.execute('insert into tg_fundamentals (symbol, as_of, data) values (%s, %s, %s) on conflict (symbol) do update set as_of = excluded.as_of, data = excluded.data, fetched_at = now()', (s, f.as_of, Jsonb({**asdict(f), 'as_of': f.as_of and f.as_of.isoformat()})))
+        conn.execute('insert into tg_fundamentals (symbol, as_of, data) values (%s, %s, %s) on conflict (symbol) do update set as_of = excluded.as_of, data = excluded.data, fetched_at = now()', (s, f.as_of, Jsonb({k: v.isoformat() if isinstance(v, date) else v for k, v in asdict(f).items()})))
         out.ok += 1
 
 
@@ -113,6 +116,12 @@ def rate(conn, currency):
     return r and r[0]
 
 
+def read_figures(data):
+    """Saved figures, skipping anything another version of this program wrote."""
+    known = {k: v for k, v in (data or {}).items() if k in Figures.__dataclass_fields__}
+    return Figures(**{**known, **{k: date.fromisoformat(known[k]) for k in ('as_of', 'counted_on') if known.get(k)}})
+
+
 def score_all(conn, market):
     companies, days = {}, {}
     for s, currency, sector, industry, data in conn.execute('select i.symbol, i.currency, i.sector, i.industry, f.data from tg_instruments i left join tg_fundamentals f using (symbol) where i.active and i.market = %s', (market,)).fetchall():
@@ -120,9 +129,9 @@ def score_all(conn, market):
         if bars.empty: continue
         ind, days[s] = indicators.compute(bars), bars.index[-1]
         db.save_score(conn, s, days[s], 'trade', trade_score.score(ind))
-        f = Figures(**{**data, 'as_of': date.fromisoformat(data['as_of']) if data.get('as_of') else None}) if data else Figures()
-        if f.shares and f.as_of:  # the count is as reported, so bring it up to date with any split since
-            for (ratio,) in conn.execute("select value from tg_actions where symbol = %s and kind = 'split' and action_date > %s and action_date <= %s", (s, f.as_of, days[s])): f = replace(f, shares=f.shares * ratio)
+        f = read_figures(data)
+        if f.shares and f.counted_on:
+            for (ratio,) in conn.execute("select value from tg_actions where symbol = %s and kind = 'split' and action_date > %s and action_date <= %s", (s, f.counted_on, days[s])): f = replace(f, shares=f.shares * ratio)
         a, b = rate(conn, f.currency) if f.currency else None, rate(conn, currency)
         companies[s] = Company(figures=f, sector=sector, industry=industry, price=float(bars['close'].iloc[-1]), to_price_currency=1.0 if f.currency == currency else a / b if a and b else None, ind=ind)
     for s, r in score_market(companies).items(): db.save_score(conn, s, days[s], 'long', r)

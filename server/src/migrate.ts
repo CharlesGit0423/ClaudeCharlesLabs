@@ -14,6 +14,7 @@ export async function migrate() {
       await c.query('insert into schema_migrations (name) values ($1)', [f]);
       console.log('Applied', f);
     }
+    await c.query(readFileSync(new URL('tradeguard/access.sql', import.meta.url), 'utf8'));
   });
 }
 if (import.meta.url === pathToFileURL(process.argv[1]).href) { await migrate(); await pool.end(); }

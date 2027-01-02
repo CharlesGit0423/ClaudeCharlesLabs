@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { asReader, asUser, type Db } from '../db.ts';
 import { AppError, round2 } from '../util.ts';
-import { lastRuns, runWorker, workerState } from './worker.ts';
+import { COMPLETE, lastRuns, runWorker, workerState } from './worker.ts';
 
 const MARKETS = ['US', 'SG', 'HK', 'JP'] as const, Rule = z.enum(['trade', 'long']);
 /** Yahoo writes Hong Kong codes with four digits: 700.HK is 0700.HK. */
@@ -31,7 +31,7 @@ export async function tradeguardRoutes(app: FastifyInstance) {
     const last = await lastRuns();
     return asReader(req.ctx, async (c) => {
       const markets = (await c.query(`select m as market, count(s.symbol) filter (where s.active) as shares, max(p.trade_date) as as_of_date from unnest($1::text[]) m left join tg_instruments s on s.market = m left join lateral (select trade_date from tg_prices where symbol = s.symbol order by trade_date desc limit 1) p on true group by m`, [MARKETS])).rows;
-      const runs = (await c.query(`select distinct on (kind) kind, started_at, finished_at, ok, failed, error from tg_runs where kind <> 'share' order by kind, started_at desc`)).rows;
+      const runs = (await c.query(`select distinct on (kind) kind, started_at, finished_at, ok, failed, error, ${COMPLETE} as complete from tg_runs where kind <> 'share' order by kind, started_at desc`)).rows;
       return { accepted: !!(await c.query('select 1 from tg_settings where user_id = app_user() and accepted_at is not null')).rowCount, worker: workerState(), markets: Object.fromEntries(markets.map(({ market, ...m }) => [market, m])), runs: Object.fromEntries(runs.map(({ kind, ...r }) => [kind, { ...r, last_ok: last[kind as 'asia'] }])) };
     });
   });
@@ -97,9 +97,11 @@ export async function tradeguardRoutes(app: FastifyInstance) {
     r.delete('/watchlists/:id/items/:symbol', async (req) => { const p = List.extend({ symbol: Symbol }).parse(req.params); return asUser(req.ctx, (c) => own(c, 'delete from tg_watchlist_items where watchlist_id = $1 and symbol = $2', [p.id, p.symbol])); });
 
     r.post('/refresh', async (req) => {
-      if (workerState() === 'not_installed') throw new AppError(503, 'TradeGuard needs Python. Run npm run setup:trade on the computer the app runs on.');
-      if (workerState() === 'running' || await asReader(req.ctx, async (c) => (await c.query(`select 1 from tg_runs where kind in ('asia','us') and started_at > now() - interval '10 minutes'`)).rowCount)) throw new AppError(429, 'Prices were updated in the last 10 minutes, or are being updated now.');
-      void (async () => { for (const k of ['asia', 'us'] as const) await runWorker(k); })().catch((e) => console.warn(`TradeGuard: ${e.message}`));
+      const state = workerState();
+      if (state === 'off') throw new AppError(503, 'Market data is turned off on this computer (MARKET_DATA=none).');
+      if (state === 'not_installed') throw new AppError(503, 'TradeGuard needs Python. Run npm run setup:trade on the computer the app runs on.');
+      if (state === 'running' || await asReader(req.ctx, async (c) => (await c.query(`select 1 from tg_runs where kind in ('asia','us') and started_at > now() - interval '10 minutes'`)).rowCount)) throw new AppError(429, 'Prices were updated in the last 10 minutes, or are being updated now.');
+      void (async () => { for (const k of ['asia', 'us'] as const) try { await runWorker(k); } catch (e) { console.warn(`TradeGuard: ${(e as Error).message}`); } })();
       return { ok: true };
     });
   });

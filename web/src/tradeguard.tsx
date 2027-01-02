@@ -20,18 +20,20 @@ const Scored = ({ x }: { x: any }) => <><b>{x.setup_score ?? x.score ?? '–'}</
 
 export function TradeGuard() {
   const s = useData('/v1/tradeguard/status'), [loc] = useLocation(), [err, setErr] = useState('');
-  // While prices are being fetched, look again now and then.
-  useEffect(() => { if (s.data?.worker !== 'running') return; const t = setInterval(s.reload, 15e3); return () => clearInterval(t); }, [s.data?.worker]);
+  // Look again now and then, more often while prices are being fetched. Scores arrive after prices, so pages reload when a run ends, not when the price date changes.
+  const seen = encodeURIComponent(Object.values<any>(s.data?.runs ?? {}).map((r) => r.finished_at ?? '').sort().at(-1) ?? '');
+  useEffect(() => { const t = setInterval(s.reload, s.data?.worker === 'running' ? 10e3 : 60e3); return () => clearInterval(t); }, [s.data?.worker]);
   const body = !s.data ? <Err>{s.error}</Err> : !s.data.accepted ? <Section title="Before you start"><p>{DISCLAIMER}</p><Err>{err}</Err><div className="chips"><button className="primary" onClick={() => post('/v1/tradeguard/accept').then(s.reload, (e) => setErr(e.message))}>I understand</button></div></Section> : <>
     <nav className="tabs" aria-label="TradeGuard">{[['/tradeguard', 'Setups'], ['/tradeguard/watchlists', 'Watchlists']].map(([h, l]) => <Link key={h} href={h} aria-current={loc === h ? 'page' : undefined}>{l}</Link>)}</nav>
     <Freshness s={s.data} reload={s.reload} />
-    <Switch><Route path="/tradeguard"><Setups s={s.data} /></Route><Route path="/tradeguard/watchlists" component={Watchlists} /><Route path="/tradeguard/shares/:symbol" component={Share} /><Route><Redirect to="/tradeguard" replace /></Route></Switch></>;
+    <Switch><Route path="/tradeguard"><Setups s={s.data} seen={seen} /></Route><Route path="/tradeguard/watchlists"><Watchlists seen={seen} /></Route><Route path="/tradeguard/shares/:symbol"><Share seen={seen} /></Route><Route><Redirect to="/tradeguard" replace /></Route></Switch></>;
   return <><h1>TradeGuard</h1>{body}{s.data?.accepted && <footer className="muted disclaimer"><small>{DISCLAIMER}</small></footer>}</>;
 }
 
 function Freshness({ s, reload }: { s: any; reload: () => void }) {
-  const toast = useToast(), missed = Object.values<any>(s.runs).flatMap((r) => Object.entries<string>(r.failed ?? {})), broken = Object.values<any>(s.runs).some((r) => r.error || (r.finished_at && !r.ok));
+  const toast = useToast(), missed = Object.values<any>(s.runs).flatMap((r) => Object.entries<string>(r.failed ?? {})), broken = Object.values<any>(s.runs).some((r) => r.error || (r.finished_at && !r.complete));
   if (s.worker === 'not_installed') return <Section title="One more step"><p>TradeGuard needs Python 3.11 or later to fetch prices. On the computer the app runs on, run <code>npm run setup:trade</code>, then restart the app.</p></Section>;
+  if (s.worker === 'off') return <p className="muted">Market data is turned off on this computer (MARKET_DATA=none), so prices do not update.</p>;
   const dates = MARKETS.map(([m, l]) => `${l} ${s.markets[m].as_of_date ? nice(s.markets[m].as_of_date) : 'not yet'}`).join(', ');
   return <div className="fresh"><div className="muted"><span role="status">{s.worker === 'running' ? 'Updating prices now. The first time takes several minutes. ' : ''}</span>Prices as of: {dates}.
     {broken && s.worker !== 'running' && <p><Tag s="warn">The last update did not finish</Tag> The saved prices are still shown. It tries again every hour.</p>}
@@ -39,19 +41,19 @@ function Freshness({ s, reload }: { s: any; reload: () => void }) {
     {s.worker !== 'running' && <button onClick={() => post('/v1/tradeguard/refresh').then(() => { toast('Updating prices'); setTimeout(reload, 1500); }, (e) => toast(e.message))}>Refresh now</button>}</div>;
 }
 
-function Setups({ s }: { s: any }) {
+function Setups({ s, seen }: { s: any; seen: string }) {
   const [market, setMarket] = useSticky<'US' | 'SG' | 'HK' | 'JP'>('tg-market', 'SG'), [rule, setRule] = useSticky<'trade' | 'long'>('tg-rule', 'trade'), as = s.markets[market].as_of_date;
-  const d = useData(`/v1/tradeguard/markets/${market}/top-setups?rule=${rule}&seen=${as ?? ''}`), fresh = d.data?.market === market && d.data?.rule === rule;
+  const d = useData(`/v1/tradeguard/markets/${market}/top-setups?rule=${rule}&seen=${seen}`), fresh = d.data?.market === market && d.data?.rule === rule;
   return <Section title={`Top setups, ${MARKETS.find((m) => m[0] === market)![1]}`} note={rule === 'trade' ? 'Scored for weeks to months: trend, momentum, volume and volatility.' : 'Scored for years: valuation against similar companies, business health and long-term trend.'}>
     <div className="picks"><Pick label="Market" value={market} set={setMarket} opts={MARKETS} /><Pick label="Score" value={rule} set={setRule} opts={RULES} /></div>
-    <Err>{d.error}</Err>{!fresh ? <p className="muted">Loading…</p> : d.data.items.length ? <div className="rows">{d.data.items.map((x: any) => <Link className="row" key={x.symbol} href={href(x.symbol)}><div className="t">{x.name}<small>{x.symbol} · {price(x.close_native, x.currency)}{x.currency !== 'SGD' && x.close_sgd !== null && ` (${money(x.close_sgd)})`}</small></div><div className="n score"><Scored x={x} /></div></Link>)}</div>
-      : as ? <Empty title="No scores to show">None of the shares followed here has enough data and trading volume yet.</Empty> : <Empty title="No prices yet">{s.worker === 'running' ? 'They are being fetched now.' : 'They are fetched after the market closes, or when you choose Refresh now.'}</Empty>}
+    <Err>{d.error}</Err>{!fresh ? !d.error && <p className="muted">Loading…</p> : d.data.items.length ? <div className="rows">{d.data.items.map((x: any) => <Link className="row" key={x.symbol} href={href(x.symbol)}><div className="t">{x.name}<small>{x.symbol} · {price(x.close_native, x.currency)}{x.currency !== 'SGD' && x.close_sgd !== null && ` (${money(x.close_sgd)})`}</small></div><div className="n score"><Scored x={x} /></div></Link>)}</div>
+      : as && s.worker === 'running' ? <Empty title="Scores are being worked out">This page fills in when they are ready.</Empty> : as ? <Empty title="No scores to show">None of the shares followed here has enough data and trading volume yet.</Empty> : <Empty title="No prices yet">{s.worker === 'running' ? 'They are being fetched now.' : s.worker !== 'ready' ? 'They appear once TradeGuard can fetch them.' : 'They are fetched after the market closes, or when you choose Refresh now.'}</Empty>}
     <p className="muted">A high score means more of the listed conditions are met. The points are a starting choice and are not proven to predict returns.</p></Section>;
 }
 
 const shareFields = [{ k: 'rule', label: 'Show which score', type: 'select' as const, def: 'trade', opts: RULES.map(([a, b]) => [a, b] as [string, string]) }, { k: 'note', label: 'Note', optional: true, attrs: { maxLength: 500 } }];
-function Watchlists() {
-  const d = useData('/v1/tradeguard/watchlists'), [name, setName] = useState<any>(null), [add, setAdd] = useState<any>(null), [edit, setEdit] = useState<any>(null), toast = useToast(), T = '/v1/tradeguard/watchlists';
+function Watchlists({ seen }: { seen: string }) {
+  const d = useData(`/v1/tradeguard/watchlists?seen=${seen}`), [name, setName] = useState<any>(null), [add, setAdd] = useState<any>(null), [edit, setEdit] = useState<any>(null), toast = useToast(), T = '/v1/tradeguard/watchlists';
   const run = (p: Promise<unknown>, said: string) => p.then(() => { toast(said); setEdit(null); setName(null); d.reload(); }, (e) => toast(e.message));
   return <><div className="head"><p className="muted">Shares you follow. Any US, Singapore, Hong Kong or Japan share can be added.</p><button className="primary" onClick={() => setName({})}>New watchlist</button></div><Err>{d.error}</Err>
     {d.data?.length === 0 && <section className="card"><Empty title="No watchlists yet">Make one, then add shares by their Yahoo symbol.</Empty></section>}
@@ -69,8 +71,8 @@ function Working({ title, s, note, extra }: { title: string; s: any; note: strin
     {s.parts?.map((p: any) => <details className="month" key={p.part}><summary><span>{p.part}</span><span className="n">{p.points} of {p.max}</span></summary><dl className="kv">{p.lines.map((l: any) => <div key={l.label} style={{ display: 'contents' }}><dt>{l.label}{l.value !== null && <small> · {l.value}{/yield|equity|price against|growing|%/i.test(l.label) ? '%' : ''}</small>}</dt><dd>{l.points} of {l.max}</dd></div>)}</dl></details>)}
     {s.missing?.length > 0 && <p className="muted">Missing: {s.missing.join(', ')}.</p>}{extra}</Section>;
 }
-function Share() {
-  const symbol = decodeURIComponent(useParams<{ symbol: string }>().symbol), u = `/v1/tradeguard/shares/${encodeURIComponent(symbol)}`, d = useData(u), p = useData(`${u}/prices`), lists = useData('/v1/tradeguard/watchlists'), [add, setAdd] = useState(false), toast = useToast();
+function Share({ seen }: { seen: string }) {
+  const symbol = decodeURIComponent(useParams<{ symbol: string }>().symbol), u = `/v1/tradeguard/shares/${encodeURIComponent(symbol)}`, d = useData(`${u}?seen=${seen}`), p = useData(`${u}/prices?seen=${seen}`), lists = useData('/v1/tradeguard/watchlists'), [add, setAdd] = useState(false), toast = useToast();
   const x = d.data, mine = lists.data?.filter((w: any) => w.mine) ?? [], on = mine.filter((w: any) => w.items.some((i: any) => i.symbol === symbol));
   if (!x) return d.error ? <Section title={symbol}><Err>{d.error}</Err><Link href="/tradeguard/watchlists">Add it to a watchlist</Link></Section> : <p className="muted">Loading…</p>;
   return <><Section title={x.name} note={[x.symbol, x.sector, x.industry].filter(Boolean).join(' · ')} action={mine.length ? <button onClick={() => setAdd(true)}>Add to watchlist</button> : <Link href="/tradeguard/watchlists">Make a watchlist</Link>}>

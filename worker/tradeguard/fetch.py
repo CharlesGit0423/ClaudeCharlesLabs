@@ -1,6 +1,6 @@
 """The only file that talks to the outside: Yahoo Finance through yfinance, and Frankfurter for exchange rates."""
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 import time
 import pandas as pd
@@ -108,7 +108,26 @@ def _figures(symbol):
     return f
 
 
-def figures(symbols): return _each(_figures, symbols)
+def share_counts(symbols):
+    """Shares that fit the quoted price. The reported count does not: an ADR can be several shares, and splits are sometimes in it and sometimes not."""
+    out = {}
+    for size in (100, 10, 10):  # a large reply sometimes leaves a few out
+        left = [s for s in symbols if s not in out]
+        if out and left: time.sleep(2)
+        for i in range(0, len(left), size):
+            r = retry(lambda: YfData().get_raw_json(f'{Q1}/v7/finance/quote', params={'symbols': ','.join(left[i:i + size])}))
+            for q in r['quoteResponse']['result']:
+                if q.get('marketCap') and q.get('regularMarketPrice'): out[q['symbol']] = q['marketCap'] / q['regularMarketPrice']
+    return out
+
+
+def figures(symbols):
+    counts, today = share_counts(symbols), datetime.now(timezone.utc).date()
+    def one(s):
+        f = _figures(s)
+        if s not in counts: raise LookupError('Yahoo has no market value')
+        return replace(f, shares=counts[s], counted_on=today)
+    return _each(one, symbols)
 
 
 def profile(symbol):

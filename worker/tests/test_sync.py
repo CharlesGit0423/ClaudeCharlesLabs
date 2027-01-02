@@ -98,13 +98,27 @@ class Full(Fake):
         return self.pr
 
 
-def test_share_counts_follow_a_split_after_the_report(conn):
+def test_share_counts_follow_a_split_only_after_the_day_they_were_counted(conn):
     from tradeguard.long_score import Figures
-    add(conn); f = Figures(as_of=date(2026, 9, 30), currency='SGD', net_income=1500., free_cash_flow=1., equity=1., debt=0., revenue=2., revenue_before=1., earnings=2., earnings_before=1., shares=10.)
-    run(conn, {'D05.SI': PriceData(bars(closes=[100.] * 299 + [101.]), [], 'SGD')})
-    status = lambda: conn.execute("select status from tg_scores where rule = 'long'").fetchone()[0]
-    sync.run(conn, 'figures', Full({}, {'D05.SI': f}), universe=[], now=NOW); assert status() == 'not_enough_data'  # earns more than it is worth: wrong share count
-    run(conn, {'D05.SI': PriceData(bars(closes=[100.] * 299 + [101.]), [Action(date(2026, 11, 2), 'split', 5)], 'SGD')}); assert status() == 'ok'
+    add(conn); f = Figures(as_of=date(2026, 9, 30), currency='SGD', net_income=100., free_cash_flow=1., equity=1., debt=0., revenue=2., revenue_before=1., earnings=2., earnings_before=1., shares=10., counted_on=date(2026, 12, 30))
+    flat = bars(closes=[100.] * 299 + [101.])
+    def earnings_yield(split_on):
+        conn.execute('delete from tg_actions'); run(conn, {'D05.SI': PriceData(flat, [Action(split_on, 'split', 5)], 'SGD')}); sync.run(conn, 'figures', Full({}, {'D05.SI': f}), universe=[], now=NOW)
+        return next(l['value'] for p in conn.execute("select parts->'parts' from tg_scores where rule = 'long'").fetchone()[0] for l in p['lines'] if 'Earnings yield' in l['label'])
+    assert earnings_yield(date(2026, 11, 2)) == 9.9   # after the report but before the count: already included
+    assert earnings_yield(date(2026, 12, 31)) == 2.0
+
+
+def test_missing_days_never_replace_saved_ones(conn):
+    add(conn); full = bars(); run(conn, {'D05.SI': PriceData(full, [], 'SGD')}); first = rows(conn)
+    for part in (full.iloc[:200], full.iloc[:-1], full.iloc[140:], full.drop(full.index[100:150])):
+        r = run(conn, {'D05.SI': PriceData(part, [], 'SGD')}); assert 'D05.SI' in r.failed and rows(conn) == first
+    later = bars(300, end=date(2027, 3, 31)); r = run(conn, {'D05.SI': PriceData(later, [], 'SGD')}, now=NOW + timedelta(days=91)); assert r.ok == 1  # three months away is not a gap
+
+
+def test_figures_saved_by_another_version_do_not_stop_the_run(conn):
+    add(conn); conn.execute("""insert into tg_fundamentals (symbol, data) values ('D05.SI', '{"retired_field": 1}')""")
+    run(conn, {'D05.SI': PriceData(bars(), [], 'SGD')}); assert conn.execute('select count(*) from tg_scores').fetchone()[0] == 2
 
 
 def test_figures_are_refreshed_a_fifth_at_a_time(conn):
@@ -143,3 +157,22 @@ def test_looks_up_a_singapore_share_priced_in_us_dollars(monkeypatch):
     with pytest.raises(LookupError): fetch.profile('1155.KL')
     meta['currency'] = 'USD'  # London also has shares priced in US dollars
     with pytest.raises(LookupError): fetch.profile('ABC.L')
+
+
+def test_share_count_comes_from_the_market_value(monkeypatch):
+    """One ADR can be five shares, and Yahoo's reported counts miss or repeat splits. Market value over price is the count that fits the price."""
+    from types import SimpleNamespace as N
+    from tradeguard import fetch
+    seen = []
+    def reply(url, params):
+        seen.append(params['symbols']); return {'quoteResponse': {'result': [{'symbol': 'TSM', 'marketCap': 1700., 'regularMarketPrice': 340.}, {'symbol': 'ODD'}]}}
+    monkeypatch.setattr(fetch, 'YfData', lambda: N(get_raw_json=reply)); monkeypatch.setattr(fetch, '_figures', lambda s: fetch.Figures(as_of=date(2026, 9, 30), shares=25.)); monkeypatch.setattr(fetch.time, 'sleep', lambda s: None)
+    r = fetch.figures(['TSM', 'ODD']); assert r['TSM'].shares == 5 and r['TSM'].counted_on and isinstance(r['ODD'], LookupError) and seen[0] == 'TSM,ODD'
+
+
+def test_asks_again_for_market_values_left_out_of_a_group_reply(monkeypatch):
+    from types import SimpleNamespace as N
+    from tradeguard import fetch
+    q = lambda s: {'symbol': s, 'marketCap': 10., 'regularMarketPrice': 2.}; replies = [[q('A'), {'symbol': 'B'}], [q('B')]]
+    monkeypatch.setattr(fetch, 'YfData', lambda: N(get_raw_json=lambda url, params: {'quoteResponse': {'result': replies.pop(0)}})); monkeypatch.setattr(fetch.time, 'sleep', lambda s: None)
+    assert fetch.share_counts(['A', 'B']) == {'A': 5, 'B': 5}

@@ -2,6 +2,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { readFileSync } from 'node:fs';
 import { asReader, asSystem, asUser, type Ctx } from '../src/db.ts';
 import { dueRuns, lastRuns, runDue, runWorker, setWorker, workerState, type Kind } from '../src/tradeguard/worker.ts';
+import { config } from '../src/config.ts';
+import { migrate } from '../src/migrate.ts';
 import { boot, client, family, today, type Client } from './helpers.ts';
 
 let admin: Client, member: Client, A: Ctx, M: Ctx;
@@ -15,6 +17,7 @@ beforeEach(async () => {
 });
 const asWorker = <T>(sql: string, args: any[] = []) => asSystem(async (c) => { await c.query('set local role fwc_worker'); return (await c.query(sql, args)).rows as T[]; });
 
+beforeAll(() => { (config as any).marketData = 'yahoo'; }); // every test here replaces the worker program
 describe('who can reach what', () => {
   const list = () => asUser(M, async (c) => (await c.query(`insert into tg_watchlists (household_id, owner_id, name) values ($1, $2, 'Mine') returning *`, [M.householdId, M.userId])).rows[0]);
   it('keeps a watchlist to its owner; the admin can view but not change it', async () => {
@@ -158,9 +161,27 @@ describe('API', () => {
     for (const u of ['/status', '/markets/SG/top-setups', '/shares/D05.SI', '/watchlists']) expect(JSON.stringify(await admin('GET', T + u))).not.toMatch(/\b(buy|sell|hold)\b/i);
   });
 });
+describe('after the review', () => {
+  afterEach(() => { setWorker(null); });
+  it('tries again when most shares failed', async () => {
+    const failed = (n: number) => JSON.stringify(Object.fromEntries(Array.from({ length: n }, (_, i) => [`S${i}`, 'no data'])));
+    await asSystem((c) => c.query(`insert into tg_runs (kind, finished_at, ok, failed) values ('asia', now(), 1, $1), ('us', now(), 95, $2)`, [failed(19), failed(5)]));
+    const last = await lastRuns(); expect(last.asia).toBeNull(); expect(last.us).not.toBeNull();
+    const s = await admin('GET', '/v1/tradeguard/status'); expect(s.runs.asia.complete).toBe(false); expect(s.runs.us.complete).toBe(true);
+  });
+  it('repairs access after a restore onto a new server', async () => {
+    await asSystem((c) => c.query('revoke all on tg_prices, tg_scores from fwc_app, fwc_worker')); await migrate();
+    const ok = await asSystem(async (c) => (await c.query(`select has_table_privilege('fwc_app', 'tg_prices', 'select') a, has_table_privilege('fwc_worker', 'tg_scores', 'insert') w, has_table_privilege('fwc_app', 'tg_prices', 'insert') no`)).rows[0]);
+    expect(ok).toEqual({ a: true, w: true, no: false });
+  });
+  it('contacts nobody when market data is turned off', async () => {
+    const was = config.marketData; (config as any).marketData = 'none'; setWorker([process.execPath, '-e', '']);
+    try { expect(workerState()).toBe('off'); await admin('POST', '/v1/tradeguard/accept'); await admin('POST', '/v1/tradeguard/refresh', undefined, 503); await admin('POST', '/v1/tradeguard/shares', { symbol: 'NEW1' }, 503); } finally { (config as any).marketData = was; }
+  });
+});
 describe('wording', () => {
   it('has no instruction to trade in the screens or the scores', () => {
     const disclaimer = /const DISCLAIMER = .*;\n/;
-    for (const f of ['web/src/tradeguard.tsx', 'worker/tradeguard/trade_score.py', 'worker/tradeguard/long_score.py']) expect(readFileSync(f, 'utf8').replace(disclaimer, ''), f).not.toMatch(/\b(buy|sell|hold)\b/i);
+    for (const f of ['web/src/tradeguard.tsx', 'web/src/pricechart.tsx', 'worker/tradeguard/sync.py', 'worker/tradeguard/fetch.py', 'worker/tradeguard/trade_score.py', 'worker/tradeguard/long_score.py']) expect(readFileSync(f, 'utf8').replace(disclaimer, ''), f).not.toMatch(/\b(buy|sell|hold)\b/i);
   });
 });

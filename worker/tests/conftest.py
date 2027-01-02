@@ -4,7 +4,7 @@ from pathlib import Path
 import numpy as np, pandas as pd, psycopg, pytest
 from tradeguard import db
 
-URL = os.environ.get('TEST_DATABASE_URL', 'postgres://fwc:fwc@localhost:5432/fwc_test')
+URL = os.environ.get('TEST_DATABASE_URL', 'postgres://fwc:fwc@localhost:5432/fwc_worker_test')
 ROOT = Path(__file__).resolve().parents[2]
 
 

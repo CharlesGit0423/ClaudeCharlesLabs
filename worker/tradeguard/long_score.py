@@ -18,7 +18,8 @@ class Figures:
     revenue_before: float | None = None
     earnings: float | None = None
     earnings_before: float | None = None
-    shares: float | None = None          # already adjusted for splits since the report
+    shares: float | None = None          # market value over price, so it always fits the price
+    counted_on: date | None = None       # a later split still has to be applied
 
 
 @dataclass(frozen=True)
