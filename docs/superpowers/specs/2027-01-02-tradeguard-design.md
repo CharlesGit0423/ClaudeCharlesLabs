@@ -62,7 +62,7 @@ Wording: no command to buy, sell or hold anywhere. Past trades are "Bought" and 
 
 **The trade form:** share, tag, date, units, price, fees in SGD, exchange rate (filled in for that day, editable), and a note. A first purchase also requires **"What would prove me wrong?"** (at least 10 characters).
 
-**Profit and loss:** average cost method. Cost uses the exchange rate of each purchase; today's value uses today's rate. Unrealised, realised and dividends are shown separately, and the currency part of the gain is shown on its own line. Each holding is also compared with its market's index over the same period (S&P 500, STI, Hang Seng, Nikkei 225).
+**Profit and loss:** average cost method. Cost uses the exchange rate of each purchase; today's value uses today's rate. Unrealised, realised and dividends are shown separately, and the currency part of the gain is shown on its own line. Each holding is also compared with its market's index over the same period (S&P 500, STI, Hang Seng, Nikkei 225). Holdings taken over from Wealth, or corrected by hand, have no real purchase dates, so they get no comparison.
 
 **Dividends:** a dividend reported by Yahoo appears as a suggestion to confirm, with tax withheld filled in at 30% for the US, 15.315% for Japan and 0% for Singapore and Hong Kong **(call)**. All editable.
 

@@ -116,6 +116,27 @@ describe('after prices arrive', () => {
     await admin('PATCH', `${T}/events/${d[0].id}`, { status: 'applied', fx_rate: 1.34 }); expect((await one(id)).dividends_sgd).toBe(.38);
     await syncHoldings(); expect((await events(id, 'dividend'))[0]).toMatchObject({ status: 'applied' });
   });
+  it('does not scale a dividend by a split that was left out, or twice when Yahoo moved its date', async () => {
+    await action('NVDA', 'split', day(-7), 10); await action('NVDA', 'dividend', day(-10), .004); const { holding_id: id } = await trade({ units: 100, price: 10 });
+    const gross = async () => (await events(id, 'dividend'))[0].gross; expect(await gross()).toBe(4); // 100 × 0.04
+    await action('NVDA', 'split', day(-5), 10); await syncHoldings(); expect(await gross()).toBe(4);
+    await admin('PATCH', `${T}/events/${(await events(id, 'split'))[0].id}`, { status: 'undone' }); expect(await gross()).toBe(.4); // typed in today's units
+  });
+  it('answers many questions sent at once', async () => {
+    for (let i = 2; i < 14; i++) await action('NVDA', 'dividend', day(-i), 1); const { holding_id: id } = await trade();
+    await Promise.all([...(await events(id, 'dividend')).map((e: any) => admin('PATCH', `${T}/events/${e.id}`, { status: 'applied', fx_rate: 1 })), syncHoldings(), syncHoldings()]); expect((await one(id)).dividends_sgd).toBe(84);
+  });
+  it('forgets what Yahoo reported once no trade is left', async () => {
+    await action('NVDA', 'split', day(-10), 10); await action('NVDA', 'dividend', day(-3), 1); await prices('NVDA', [100, 50, 50]); const a = await trade(), id = a.holding_id;
+    expect((await list()).questions).toHaveLength(2); await admin('PATCH', `${T}/events/${(await events(id, 'split'))[0].id}`, { status: 'undone' });
+    await admin('DELETE', `${T}/events/${a.event_id}`); expect((await one(id)).events).toEqual([]);
+    expect((await trade()).units).toBe(100);
+    await trade({ side: 'sold', date: day(-4), units: 100 }); expect((await list()).questions).toEqual([]);
+  });
+  it('mentions a dividend typed by hand next to the same one from Yahoo', async () => {
+    await action('NVDA', 'dividend', day(-10), 1); const { holding_id: id } = await trade(); expect((await list()).questions[0].typed).toBeNull();
+    await admin('POST', `${T}/holdings/${id}/events`, { kind: 'dividend', date: day(-2), gross: 10, fx_rate: 1 }); expect((await list()).questions[0].typed).toMatchObject({ event_date: day(-2), gross: 10 });
+  });
   it('confirms several at once, and updates or drops a suggestion when trades change', async () => {
     await action('NVDA', 'dividend', day(-10), 1); await action('NVDA', 'dividend', day(-5), 1); const { holding_id: id } = await trade();
     const extra = await trade({ date: day(-15), units: 5 }); expect((await events(id, 'dividend')).map((e: any) => e.gross)).toEqual([15, 15]);
@@ -200,6 +221,13 @@ describe('trades', () => {
     expect(await admin('POST', `${T}/trades/preview`, { symbol: 'NVDA', tag: 'trade', side: 'bought', date: day(-20), units: 100, price: 10, wrong_if: WHY })).toMatchObject({ restated: true });
     expect((await list()).items).toEqual([]); expect(await admin('GET', '/assets')).toEqual([]);
   });
+  it('asks about today’s units when there is no price to check against', async () => {
+    await action('NVDA', 'split', '2024-06-10', 10); const old = { symbol: 'NVDA', tag: 'long', side: 'bought', date: '2024-03-01', units: 100, price: 80, wrong_if: WHY };
+    expect(await admin('POST', `${T}/trades/preview`, old)).toMatchObject({ units_today: 1000, restated: true, price_known: false }); expect(await admin('POST', `${T}/trades/preview`, { ...old, date: '2024-07-01' })).toMatchObject({ restated: false });
+  });
+  it('comes back to whole units after a 3-for-1 split', async () => {
+    await action('NVDA', 'split', day(-10), 3); expect((await trade({ units: 33.33333333 })).units).toBe(100); expect((await trade({ side: 'sold', date: day(-1), units: 100 })).units).toBe(0);
+  });
 });
 
 describe('Wealth', () => {
@@ -221,6 +249,19 @@ describe('Wealth', () => {
   it('asks for a missing cost, and refuses a mismatched currency', async () => {
     const a = await put({ unit_cost: null }), b = { asset_id: a.id, tag: 'long', wrong_if: WHY }; await admin('POST', `${T}/holdings/adopt`, b, 422); await admin('POST', `${T}/holdings/adopt`, { ...b, unit_cost: 40 });
     const s = await put({ currency: 'SGD' }); await admin('POST', `${T}/holdings/adopt`, { asset_id: s.id, tag: 'trade', wrong_if: WHY }, 422);
+  });
+  it('does not let a share already under Wealth count twice', async () => {
+    const a = await put(); for (const side of ['bought', 'sold']) expect((await trade({ side }, 409)).error).toContain('Needs a tag'); expect(await net()).toBe(1170);
+    await admin('POST', `${T}/holdings/adopt`, { asset_id: a.id, tag: 'trade', wrong_if: WHY }); expect((await trade({ date: today })).units).toBe(20);
+    const b = await put(); expect((await trade({ date: today })).warnings.join()).toContain('without a tag'); expect((await admin('POST', `${T}/holdings/adopt`, { asset_id: b.id, tag: 'trade', wrong_if: WHY }, 409)).error).toContain('already have a trade holding');
+    await put({ symbol: 'SPY', kind: 'fund' }); await inst('SPY', 'US', 'USD'); await prices('SPY', [1, 1]); expect((await trade({ symbol: 'SPY' })).warnings.join()).toContain('without a tag');
+  });
+  it('uses a split once when Yahoo moved its date', async () => {
+    await action('NVDA', 'split', day(-10), 10); await action('NVDA', 'split', day(-8), 10); const a = await put(), h = await admin('POST', `${T}/holdings/adopt`, { asset_id: a.id, tag: 'long', wrong_if: WHY, date: day(-20) }); expect((await one(h.holding_id)).units).toBe(10);
+  });
+  it('keeps the trades of a shared holding out of the other member’s history', async () => {
+    await trade({}, 200, member); const [a] = await member('GET', '/assets'); await member('PATCH', `/assets/${a.id}`, { visibility: 'shared_household' }); await trade({}, 200, member);
+    expect(await sys(`select visibility from audit_logs where row_id = $1 and (new_row->>'quantity')::numeric = 20`, [a.id])).toEqual([{ visibility: 'private' }]);
   });
   it('cannot change the figures of a TradeGuard holding', async () => {
     await trade(); const [a] = await admin('GET', '/assets');

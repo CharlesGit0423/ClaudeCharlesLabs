@@ -93,3 +93,20 @@ begin
   return new;
 end $$;
 create trigger tg_guard before update on assets for each row execute function tg_guard_asset();
+
+-- A shared holding shows its value, not its trades, so the history of figures TradeGuard saves stays private.
+create or replace function audit_row() returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
+declare o jsonb; n jsonb; r jsonb;
+begin
+  if TG_OP <> 'INSERT' then o := to_jsonb(old); end if;
+  if TG_OP <> 'DELETE' then n := to_jsonb(new); end if;
+  if o = n then return null; end if;
+  r := coalesce(n, o);
+  if not exists (select 1 from households where id = (r->>'household_id')::uuid) then return null; end if;
+  insert into audit_logs (household_id, owner_id, visibility, actor_id, table_name, row_id, action, old_row, new_row)
+  values ((r->>'household_id')::uuid, (r->>'owner_id')::uuid,
+    case when coalesce(current_setting('app.tg_saving', true), '') <> 'on' and coalesce(o->>'visibility','shared_household') = 'shared_household' and coalesce(n->>'visibility','shared_household') = 'shared_household'
+         then 'shared_household' else 'private' end,
+    app_user(), TG_TABLE_NAME, (r->>'id')::uuid, TG_OP, o, n);
+  return null;
+end $$;

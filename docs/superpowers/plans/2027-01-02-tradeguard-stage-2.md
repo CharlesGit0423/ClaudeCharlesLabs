@@ -1,6 +1,6 @@
 # TradeGuard Stage 2 (holdings) Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** a Holdings tab where the owner types in trades and sees units, average cost, profit and loss in SGD, dividends and risk warnings, feeding the net worth already in the app.
 
@@ -54,10 +54,10 @@
 
 **Produces:** `SHARE_CURRENCIES = ['SGD','MYR','USD','HKD','JPY']` and `ShareCurrency` in `server/src/ledger.ts`; `fxToSgd(base, date)` working for all of them
 
-- [ ] Failing tests: an `assets` row in HKD or JPY saves; an account, loan, property, policy or transaction in HKD is still refused by the API and by the database; HK$1,000 at 0.17 adds S$170 to net worth, forecast, protection, insurance and retirement totals alike; a missing JPY rate lists JPY in `missingFx`; when Yahoo gives nothing for the date asked, Frankfurter is used; a typed HKD rate of 5.9 (wrong way round) is refused.
-- [ ] Migration: widen the `currency_code` domain, and in the same file add `check (currency in ('SGD','MYR','USD'))` to every column using it except `assets.currency` and `fx_rate_cache.base`, by looping over `information_schema.columns`.
-- [ ] Replace the three `array['SGD','MYR','USD']` rate look-ups with the shared list. Usual rates for the sanity check: HKD 0.17, JPY 0.0085. The hourly job refreshes HKD and JPY only when an asset uses them. Rates under Settings show them only then too.
-- [ ] `npm test` passes, including every existing test. Commit.
+- [x] Failing tests: an `assets` row in HKD or JPY saves; an account, loan, property, policy or transaction in HKD is still refused by the API and by the database; HK$1,000 at 0.17 adds S$170 to net worth, forecast, protection, insurance and retirement totals alike; a missing JPY rate lists JPY in `missingFx`; when Yahoo gives nothing for the date asked, Frankfurter is used; a typed HKD rate of 5.9 (wrong way round) is refused.
+- [x] Migration: widen the `currency_code` domain, and in the same file add `check (currency in ('SGD','MYR','USD'))` to every column using it except `assets.currency` and `fx_rate_cache.base`, by looping over `information_schema.columns`.
+- [x] Replace the three `array['SGD','MYR','USD']` rate look-ups with the shared list. Usual rates for the sanity check: HKD 0.17, JPY 0.0085. The hourly job refreshes HKD and JPY only when an asset uses them. Rates under Settings show them only then too.
+- [x] `npm test` passes, including every existing test. Commit.
 
 ### Task 2: The sums
 **Files:** Create `server/src/tradeguard/ledger.ts`. Test: `server/test/tradeguard-ledger.test.ts`
@@ -77,7 +77,7 @@ Rules:
 - Gain splits exactly: price part (value − cost, in the share's currency, at today's rate), currency part (cost × (today's rate − average rate)), fees.
 - Index comparison: each purchase puts the same money into the index at that day's close; each sale takes out the same share of it. Price only, and the screen says dividends are left out. `null` if the index lacks a needed day.
 
-- [ ] Failing tests, each with figures worked by hand in the test:
+- [x] Failing tests, each with figures worked by hand in the test:
   - 100 at US$10, rate 1.30, fee S$5: cost S$1,305. Then 100 at US$14, rate 1.35, fee S$5: cost S$3,200, average price US$12.
   - Selling 50 of those at US$15, rate 1.32, fee S$5: profit 990 − 5 − 800 = S$185; 150 left costing S$2,400.
   - Value at US$13, rate 1.28: S$2,496; unrealised S$96; the three parts add up to it to the cent.
@@ -85,7 +85,7 @@ Rules:
   - Selling more than owned is refused, with the date; so is a back-dated sale that breaks a later one, and deleting a purchase that a later sale needs.
   - Everything sold then bought again: cost starts afresh and the earlier profit stays.
   - Any order of the input list gives the same answer.
-- [ ] Implement; pass; commit.
+- [x] Implement; pass; commit.
 
 ### Task 3: Splits, prices, dividends
 **Files:** Create `server/src/tradeguard/sync.ts`. Modify the migration, `worker.ts`, `market.ts`, `worker/tradeguard/*.py`. Tests: `server/test/tradeguard-holdings.test.ts`, `worker/tests/test_sync.py`
@@ -102,10 +102,10 @@ Rules:
 - Dividend suggestion: units owned before the ex-date × every later Yahoo split × Yahoo's amount. Tax starts at 30% US, 15.315% Japan, 0% Singapore and Hong Kong, by market. Not added to totals until confirmed.
 - A fall of more than 25% in a day while held, with no split recorded, asks "Was this a split or a real fall?". Either answer ends the question for that date.
 
-- [ ] Failing tests: a 10-for-1 split arriving with the new price leaves net worth unchanged, and an hourly price refresh beforehand does not touch the row; the same run twice changes nothing; shares bought after the split date are untouched; undone stays undone; hand-typed then reported counts once; the consolidation case is `pending`; 10 shares held in March 2024 with a stored dividend of 0.004 and a later 10-for-1 split suggests US$0.40; a dividend on the purchase date suggests nothing; a 26% fall asks and a 24% fall does not.
-- [ ] Failing worker tests: a share run keeps splits older than 420 days; a short index reply keeps the longer saved history; the worker's role is refused on both new tables.
-- [ ] Access tests: another member sees neither table, even for a shared asset; the admin can view and not change; both tables are audited and in the JSON export.
-- [ ] Implement; run `syncHoldings` after each worker run, also when the run partly failed. `npm test` and pytest pass. Commit.
+- [x] Failing tests: a 10-for-1 split arriving with the new price leaves net worth unchanged, and an hourly price refresh beforehand does not touch the row; the same run twice changes nothing; shares bought after the split date are untouched; undone stays undone; hand-typed then reported counts once; the consolidation case is `pending`; 10 shares held in March 2024 with a stored dividend of 0.004 and a later 10-for-1 split suggests US$0.40; a dividend on the purchase date suggests nothing; a 26% fall asks and a 24% fall does not.
+- [x] Failing worker tests: a share run keeps splits older than 420 days; a short index reply keeps the longer saved history; the worker's role is refused on both new tables.
+- [x] Access tests: another member sees neither table, even for a shared asset; the admin can view and not change; both tables are audited and in the JSON export.
+- [x] Implement; run `syncHoldings` after each worker run, also when the run partly failed. `npm test` and pytest pass. Commit.
 
 ### Task 4: Trades and the link with Wealth
 **Files:** Create `server/src/tradeguard/holdings.ts`. Modify `routes.ts`, `app.ts`. Test: `server/test/tradeguard-holdings.test.ts`
@@ -122,7 +122,7 @@ Rules:
 | `PATCH /holdings/:id { tag?, wrong_if? }`, `DELETE /holdings/:id` | change; delete with its asset |
 | `GET, PUT /settings` | risk settings |
 
-- [ ] Failing tests:
+- [x] Failing tests:
   - A first purchase needs `wrong_if` of 10 characters or more after trimming; 9 is 422. A second one does not.
   - A date in the future, zero units, or an unknown share is 422. A missing rate is filled in for that day; if none exists, 422 asks for one.
   - Buying the same share under the other tag makes a second holding. Changing a tag onto one that exists is 409. A tag change is kept as an event with its date.
@@ -131,7 +131,7 @@ Rules:
   - Two trades sent at once both count.
   - Selling everything keeps the holding, at zero, out of net worth.
   - 401, 403 before the disclaimer, and 404 for another member's holding, on every route.
-- [ ] Implement; pass; commit.
+- [x] Implement; pass; commit.
 
 ### Task 5: Totals and risk warnings
 **Files:** Modify the migration (`tg_settings` columns), `holdings.ts`. Test: `server/test/tradeguard-holdings.test.ts`
@@ -142,24 +142,24 @@ Rules:
 - Trade: capital × risk% ÷ (2 × ATR in SGD), rounded down to whole lots. Long-term: its share of capital instead. ATR(14) comes from stored prices.
 - Trades a day counts entries dated that day. Loss a day is realised loss dated that day.
 
-- [ ] Failing tests: S$100,000, 1.5%, ATR US$5, rate 1.30 gives 115 units, and 100 with lots of 100; no spare cash entered uses holdings alone and says so; less than one lot says "below one lot"; a 4th trade and a S$501 loss each warn and still save; no ATR shows no limit rather than zero; the Holdings total equals the same rows in net worth to the cent, in all four currencies.
-- [ ] Implement; pass; commit.
+- [x] Failing tests: S$100,000, 1.5%, ATR US$5, rate 1.30 gives 115 units, and 100 with lots of 100; no spare cash entered uses holdings alone and says so; less than one lot says "below one lot"; a 4th trade and a S$501 loss each warn and still save; no ATR shows no limit rather than zero; the Holdings total equals the same rows in net worth to the cent, in all four currencies.
+- [x] Implement; pass; commit.
 
 ### Task 6: Screens
 **Files:** Create `web/src/holdings.tsx`. Modify `tradeguard.tsx`, `more.tsx`, `style.css`, `scripts/seed-demo.ts`, `README.md`.
 
-- [ ] Holdings becomes the first tab: totals, one row per holding (share, tag, score for its tag, value, gain), questions to answer at the top, "needs a tag" below. Empty, out-of-date price (5 trading days) and missing-rate states.
-- [ ] Holding page: the stage 1 chart with purchases and sales marked; value, unrealised with its price, currency and fee parts, realised and dividends, all separate; index comparison; "What would prove me wrong?"; the event list with remove and undo.
-- [ ] Trade form: fees and rate filled in, editable. Before saving it shows the preview. If a split happened after the date typed, it says so with the resulting units. If the typed price is more than 25% away from that day's price but close to the restated one, it asks whether the trade was typed in today's units.
-- [ ] Wealth: a TradeGuard holding shows "Managed in TradeGuard" with a link in place of Edit.
-- [ ] Settings dialog for the limits. Demo data: one holding of each tag, invented.
-- [ ] Extend the forbidden-wording test to the new screens and replies.
-- [ ] Playwright at 390 and 1280 wide, light and dark, by keyboard: add a trade, split, sale, dividend, delete. No sideways scrolling, no console errors. Commit.
+- [x] Holdings becomes the first tab: totals, one row per holding (share, tag, score for its tag, value, gain), questions to answer at the top, "needs a tag" below. Empty, out-of-date price (5 trading days) and missing-rate states.
+- [x] Holding page: the stage 1 chart with purchases and sales marked; value, unrealised with its price, currency and fee parts, realised and dividends, all separate; index comparison; "What would prove me wrong?"; the event list with remove and undo.
+- [x] Trade form: fees and rate filled in, editable. Before saving it shows the preview. If a split happened after the date typed, it says so with the resulting units. If the typed price is more than 25% away from that day's price but close to the restated one, it asks whether the trade was typed in today's units.
+- [x] Wealth: a TradeGuard holding shows "Managed in TradeGuard" with a link in place of Edit.
+- [x] Settings dialog for the limits. Demo data: one holding of each tag, invented.
+- [x] Extend the forbidden-wording test to the new screens and replies.
+- [x] Playwright at 390 and 1280 wide, light and dark, by keyboard: add a trade, split, sale, dividend, delete. No sideways scrolling, no console errors. Commit.
 
 ### Finish
-- [ ] `npm test`, pytest, type check and build pass. Restore a backup onto an empty server and check the new tables still work.
-- [ ] One real run by hand: one share from each market, with a past date for the yen rate. Record the result here.
-- [ ] One fresh reviewer on the whole branch; fix what matters, each with a failing test first.
+- [x] `npm test`, pytest, type check and build pass. Restore a backup onto an empty server and check the new tables still work.
+- [x] One real run by hand: one share from each market, with a past date for the yen rate. Record the result here.
+- [x] One fresh reviewer on the whole branch; fix what matters, each with a failing test first.
 
 ## Additions to the design (calls made here)
 | Call | Why |
@@ -169,3 +169,17 @@ Rules:
 | The index comparison leaves dividends out on both sides | The four index figures do too |
 | TradeGuard holdings use the worker's daily price, not the hourly one | Keeps units and price in step on a split day |
 | Saved stops are left to stage 3 | Nothing uses them yet |
+
+## Results
+
+**Real run (2 Jan 2027), trades dated 1 Mar 2024:** NVDA 10 units became 100 (10-for-1), first dividend US$0.40 less US$0.12 tax. D05.SI 100 became 110 (bonus issue). 0700.HK at 0.171929. 7203.T at 0.0089442, a yen rate Yahoo no longer has. The holdings total and net worth were both S$33,877.96.
+
+**Changed while building:**
+- `PATCH /settings` instead of `PUT`, so one limit can change alone.
+- Correcting units keeps the fees already paid in the cost.
+- Every share is loaded in full once, not only when an old trade is typed.
+- No index comparison for holdings with an opening entry or a correction: there are no real purchase dates and prices to compare.
+- A first trade in a share that is under Wealth without a tag is refused, because it could count twice.
+- Trades older than the 420 days of saved prices cannot have their price checked. The app asks whether they are in today's units when a large split followed.
+
+**Left as it is:** a share with no saved prices at all shows the last typed price, which is not restated by a split typed by hand.

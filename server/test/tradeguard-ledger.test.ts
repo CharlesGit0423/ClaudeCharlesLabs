@@ -67,6 +67,9 @@ describe('against the index', () => {
     const l = [buy('2026-01-05', 100, 10), buy('2026-02-05', 100, 20), sell('2026-03-05', 100, 20)];
     expect(againstIndex(l, closes, 20, 2200)).toEqual({ share: 1000, index: 1200 }); // (100 × 20 + 2000) − 3000, and (1 × 2200 + 1 × 2000) − 3000
   });
+  it('makes no comparison without the real purchases', () => {
+    const o = { units: 10, price: 100, fx: 1 }; for (const e of [ev('opening', '2026-01-05', o), ev('adjustment', '2026-02-05', o)]) expect(againstIndex([buy('2026-01-05', 1, 100), e], closes, 100, 2000)).toBeNull();
+  });
   it('uses the last index day before a holiday, and nothing when it has none', () => {
     expect(againstIndex([buy('2026-01-07', 1, 1000)], closes, 1100, 1100)).toEqual({ share: 100, index: 100 });
     expect(againstIndex([buy('2025-01-07', 1, 1000)], closes, 1100, 1100)).toBeNull();

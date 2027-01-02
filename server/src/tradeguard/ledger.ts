@@ -40,15 +40,16 @@ export function valueNow(p: Position, close: number, fxNow: number) {
   return { valueSgd, unrealisedSgd, priceSgd, feesSgd, currencySgd: round2(unrealisedSgd - priceSgd - feesSgd) };
 }
 
-/** The gain in the share's currency, and what the same money would have gained in the index. Price only: neither counts dividends or fees. */
+/** The gain in the share's currency, and what the same money would have gained in the index. Price only: neither counts dividends or fees.
+ *  Opening entries and corrections have no real purchase dates and prices, so there is nothing fair to compare. */
 export function againstIndex(events: Ev[], closes: Map<string, number>, close: number, indexNow: number): { share: number; index: number } | null {
+  if (events.some((e) => e.kind === 'opening' || e.kind === 'adjustment')) return null;
   const days = [...closes.keys()].sort();
   let units = 0, idx = 0, put = 0, outShare = 0, outIndex = 0;
   for (const e of sorted(events)) {
     const q = e.units ?? 0, p = e.price ?? 0;
     if (e.kind === 'split') { units *= e.ratio!; continue; }
     if (e.kind === 'dividend') continue;
-    if (e.kind === 'adjustment') { units = q; continue; }
     const d = days.findLast((d) => d <= e.date), at = d && diffDays(e.date, d) <= 10 ? closes.get(d)! : null;
     if (at === null) return null;
     if (e.kind === 'sold') { const part = Math.min(1, q / units); outShare += q * p; outIndex += idx * part * at; idx *= 1 - part; units -= q; }

@@ -5,7 +5,7 @@ import { DateStr } from '../ledger.ts';
 import { fxToSgd } from '../market.ts';
 import { addDays, AppError, diffDays, round2 } from '../util.ts';
 import { againstIndex, replay, valueNow } from './ledger.ts';
-import { sameSplit, settle, toEvents } from './sync.ts';
+import { lockHolding, sameSplit, settle, splitsOf, toEvents } from './sync.ts';
 import { runWorker } from './worker.ts';
 
 const INDEX: Record<string, [string, string]> = { US: ['^GSPC', 'S&P 500'], SG: ['^STI', 'Straits Times Index'], HK: ['^HSI', 'Hang Seng Index'], JP: ['^N225', 'Nikkei 225'] };
@@ -47,7 +47,10 @@ async function load(c: Db, x: Ctx, id?: string) {
   });
 }
 const shown = ({ household_id, owner_id, visibility, created_at, ...e }: any) => e;
-const ask = (l: Awaited<ReturnType<typeof load>>) => l.filter((r) => r.h.mine).flatMap((r) => r.events.filter((e) => e.status === 'pending').map((e) => ({ ...shown(e), symbol: r.h.symbol, name: r.h.name, currency: r.h.currency }))).sort((a, b) => a.event_date < b.event_date ? -1 : 1);
+const tagged = (t: string) => t === 'long' ? 'long-term' : 'trade';
+/** Yahoo dates a dividend by its ex-date and the owner by the day it was paid, often weeks later. */
+const typedFor = (e: any, all: any[]) => { const t = e.kind === 'dividend' && all.find((o) => o.kind === 'dividend' && o.source === 'owner' && o.event_date >= e.event_date && diffDays(o.event_date, e.event_date) <= 100); return t ? { event_date: t.event_date, gross: t.gross } : null; };
+const ask = (l: Awaited<ReturnType<typeof load>>) => l.filter((r) => r.h.mine).flatMap((r) => r.events.filter((e) => e.status === 'pending').map((e) => ({ ...shown(e), typed: typedFor(e, r.events), symbol: r.h.symbol, name: r.h.name, currency: r.h.currency }))).sort((a, b) => a.event_date < b.event_date ? -1 : 1);
 
 /** Undoes everything done so far and still returns the answer. */
 class Rollback { constructor(public out: any) {} }
@@ -56,19 +59,25 @@ async function record(c: Db, x: Ctx, b: TradeIn, i: any, fx: number, notes: stri
   const set = await settings(c), fees = b.fees_sgd ?? round2(Math.max(set.fees[i.market].min, b.units * b.price * fx * set.fees[i.market].pct / 100)), warnings = [...notes];
   const before = (await load(c, x)).filter((r) => r.h.mine), held = round2(before.reduce((a, r) => a + (r.item.value_sgd ?? 0), 0)), capital = round2(held + (set.spare_cash_sgd ?? 0));
   let id = before.find((r) => r.h.symbol === b.symbol && r.h.tag === b.tag)?.h.id;
+  // The same share typed under Wealth may already include this trade.
+  const loose = (await c.query(`select a.symbol, a.quantity, a.kind from assets a where a.owner_id = app_user() and a.kind in ('stock','fund') and a.quantity > 0 and a.symbol is not null and not exists (select 1 from tg_holdings h where h.asset_id = a.id)`)).rows.filter((a) => Symbol.safeParse(a.symbol).data === b.symbol), count = loose.reduce((n, a) => n + a.quantity, 0).toLocaleString('en-SG', { maximumFractionDigits: 6 });
+  if (!id && loose.some((a) => a.kind === 'stock')) throw new AppError(409, `Wealth already has ${count} units of ${i.name}. Tag them first under “Needs a tag” on the Holdings page, then record this trade. Otherwise they could count twice.`);
+  if (loose.length) warnings.push(`Wealth also has ${count} units of this share without a tag. If this trade is already in them, it counts twice.`);
   if (!id) {
-    if (b.side === 'sold') throw new AppError(422, `There is no ${b.tag === 'long' ? 'long-term' : 'trade'} holding of ${i.name} to take this from.`);
+    if (b.side === 'sold') throw new AppError(422, `There is no ${tagged(b.tag)} holding of ${i.name} to take this from.`);
     if (!b.wrong_if) throw new AppError(422, 'Write what would prove you wrong, in at least 10 characters.');
     const { rows: [a] } = await c.query(`insert into assets (household_id, owner_id, kind, name, symbol, currency, quantity, unit_price) values ($1,$2,'stock',$3,$4,$5,0,$6) returning id`, [x.householdId, x.userId, i.name, i.symbol, i.currency, b.price]);
     id = (await c.query('insert into tg_holdings (household_id, owner_id, asset_id, symbol, tag, wrong_if) values ($1,$2,$3,$4,$5,$6) returning id', [x.householdId, x.userId, a.id, i.symbol, b.tag, b.wrong_if])).rows[0].id;
   }
+  await lockHolding(c, id!);
   const { rows: [e] } = await c.query('insert into tg_events (household_id, owner_id, holding_id, kind, event_date, units, price, fx_rate, fees_sgd, note) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) returning id', [x.householdId, x.userId, id, b.side, b.date, b.units, b.price, fx, fees, b.note || null]);
   const p = await settle(c, id), splits = (await c.query(`select event_date as date, ratio from tg_events where holding_id = $1 and kind = 'split' and status = 'applied' and event_date > $2 order by 1`, [id, b.date])).rows, later = splits.reduce((m: number, s: any) => m * s.ratio, 1);
   const sale = p.sales.find((s) => s.id === e.id);
 
   // Saved prices are restated after a split, so a price typed from an old contract note should be `later` times the saved one.
   const { rows: [q] } = await c.query('select close from tg_prices where symbol = $1 and trade_date <= $2 and trade_date > $2::date - 6 order by trade_date desc limit 1', [b.symbol, b.date]), off = (p: number) => Math.abs(b.price / p - 1);
-  const restated = !!q && Math.abs(later - 1) > .25 && off(q.close) < .25 && off(q.close * later) > .25;
+  // Prices are kept for 420 days. For an older trade only the owner can tell.
+  const restated = Math.abs(later - 1) > .25 && (!q || off(q.close) < .25 && off(q.close * later) > .25);
   if (q && !restated && off(q.close * later) > .25) warnings.push('The price is more than 25% away from that day’s close. Check the price and the date.');
 
   const today = (await c.query(`select count(*) n from tg_events where owner_id = app_user() and kind in ('bought','sold') and event_date = $1`, [b.date])).rows[0].n;
@@ -86,7 +95,7 @@ async function record(c: Db, x: Ctx, b: TradeIn, i: any, fx: number, notes: stri
     const worth = (before.find((r) => r.h.id === id)?.item.value_sgd ?? 0) + b.units * b.price * fx;
     share_of_capital_pct = round2(worth / (set.spare_cash_sgd === null ? held + b.units * b.price * fx : Math.max(capital, worth)) * 100);
   }
-  return { holding_id: id, event_id: e.id, units: p.units, units_today: round2(b.units * later * 1e4) / 1e4, avg_price: p.avgPrice, fx_rate: fx, fees_sgd: fees, profit_sgd: sale?.profitSgd ?? null, splits, later, restated, limit, share_of_capital_pct, warnings };
+  return { holding_id: id, event_id: e.id, units: p.units, units_today: round2(b.units * later * 1e4) / 1e4, avg_price: p.avgPrice, fx_rate: fx, fees_sgd: fees, profit_sgd: sale?.profitSgd ?? null, splits, later, restated, price_known: !!q, limit, share_of_capital_pct, warnings };
 }
 
 export async function holdingRoutes(r: FastifyInstance) {
@@ -120,7 +129,8 @@ export async function holdingRoutes(r: FastifyInstance) {
     await todaysRate(x, a.currency);
     return asUser(x, async (c) => {
       // The units in Wealth are today's, so an earlier opening date is put in the units of that day.
-      const later = (await c.query(`select value from tg_actions where symbol = $1 and kind = 'split' and action_date > $2 and action_date <= current_date + 1`, [symbol, date])).rows.reduce((m, s) => m * s.value, 1);
+      const later = (await splitsOf(c, symbol)).filter((s) => s.date > date).reduce((m, s) => m * s.value, 1);
+      if ((await c.query('select 1 from tg_holdings where owner_id = app_user() and symbol = $1 and tag = $2', [symbol, b.tag])).rowCount) throw new AppError(409, `You already have a ${tagged(b.tag)} holding of ${i.name}. Pick the other tag, or record these units there and delete this entry under Wealth.`);
       if (symbol !== a.symbol) await c.query('update assets set symbol = $2 where id = $1', [a.id, symbol]);
       const { rows: [h] } = await c.query('insert into tg_holdings (household_id, owner_id, asset_id, symbol, tag, wrong_if, cost_estimated) values ($1,$2,$3,$4,$5,$6,$7) returning id', [x.householdId, x.userId, a.id, symbol, b.tag, b.wrong_if, !b.fx_rate && a.currency !== 'SGD']);
       await c.query(`insert into tg_events (household_id, owner_id, holding_id, kind, event_date, units, price, fx_rate) values ($1,$2,$3,'opening',$4,$5,$6,$7)`, [x.householdId, x.userId, h.id, date, a.quantity / later, cost * later, fx]);
@@ -148,7 +158,7 @@ export async function holdingRoutes(r: FastifyInstance) {
     const h = await asUser(x, (c) => mine(c, id)), fx = b.kind === 'dividend' ? b.fx_rate ?? (await fxToSgd(h.currency, b.date)).rate : null;
     if (b.kind === 'dividend' && b.tax_withheld > b.gross) throw new AppError(422, 'Tax cannot be more than the dividend.');
     return asUser(x, async (c) => {
-      const rows = (await c.query('select * from tg_events where holding_id = $1', [id])).rows, put = (k: string, o: Record<string, unknown>) => c.query(`insert into tg_events (household_id, owner_id, holding_id, kind, event_date, ${Object.keys(o).join(', ')}) values ($1,$2,$3,$4,$5,${Object.keys(o).map((_, i) => `$${i + 6}`).join(',')})`, [x.householdId, x.userId, id, k, b.date, ...Object.values(o)]);
+      await lockHolding(c, id); const rows = (await c.query('select * from tg_events where holding_id = $1', [id])).rows, put = (k: string, o: Record<string, unknown>) => c.query(`insert into tg_events (household_id, owner_id, holding_id, kind, event_date, ${Object.keys(o).join(', ')}) values ($1,$2,$3,$4,$5,${Object.keys(o).map((_, i) => `$${i + 6}`).join(',')})`, [x.householdId, x.userId, id, k, b.date, ...Object.values(o)]);
       if (b.kind === 'dividend') await put('dividend', { gross: b.gross, tax_withheld: b.tax_withheld, fx_rate: fx });
       else if (b.kind === 'split') {
         if (rows.some((r) => r.kind === 'split' && r.status !== 'undone' && sameSplit(r, b.date, b.ratio))) throw new AppError(409, 'That split is already recorded.');
@@ -167,28 +177,28 @@ export async function holdingRoutes(r: FastifyInstance) {
     if (!ALLOWED[e.kind]?.includes(b.status)) throw new AppError(422, 'That cannot be done with this entry.');
     const gross = b.gross ?? e.gross, tax = b.tax_withheld ?? e.tax_withheld; if (tax > gross) throw new AppError(422, 'Tax cannot be more than the dividend.');
     const fx = e.kind === 'dividend' && b.status === 'applied' ? b.fx_rate ?? e.fx_rate ?? (await fxToSgd(e.currency, e.event_date)).rate : e.fx_rate;
-    return asUser(x, async (c) => { await c.query('update tg_events set status = $2, gross = $3, tax_withheld = $4, fx_rate = $5 where id = $1', [id, b.status, gross, tax, fx]); await settle(c, e.holding_id); return { ok: true }; });
+    return asUser(x, async (c) => { await lockHolding(c, e.holding_id); await c.query('update tg_events set status = $2, gross = coalesce($3, gross), tax_withheld = coalesce($4, tax_withheld), fx_rate = $5 where id = $1', [id, b.status, b.gross ?? null, b.tax_withheld ?? null, fx]); await settle(c, e.holding_id); return { ok: true }; });
   });
   /** Answers every dividend suggestion of a holding at once. */
   r.patch('/holdings/:id/dividends', async (req) => {
     const { id } = Id.parse(req.params), b = z.object({ status: z.enum(['applied', 'dismissed']) }).parse(req.body), x = req.ctx;
     const { h, list } = await asUser(x, async (c) => ({ h: await mine(c, id), list: (await c.query(`select * from tg_events where holding_id = $1 and kind = 'dividend' and status = 'pending'`, [id])).rows })), rates: number[] = [];
     if (b.status === 'applied') for (const e of list) rates.push((await fxToSgd(h.currency, e.event_date)).rate);
-    return asUser(x, async (c) => { for (const [i, e] of list.entries()) await c.query(`update tg_events set status = $2, fx_rate = $3 where id = $1 and status = 'pending'`, [e.id, b.status, rates[i] ?? null]); await settle(c, id); return { ok: true }; });
+    return asUser(x, async (c) => { await lockHolding(c, id); for (const [i, e] of list.entries()) await c.query(`update tg_events set status = $2, fx_rate = $3 where id = $1 and status = 'pending'`, [e.id, b.status, rates[i] ?? null]); await settle(c, id); return { ok: true }; });
   });
   r.delete('/events/:id', async (req) => asUser(req.ctx, async (c) => {
     const e = await event(c, Id.parse(req.params).id); if (e.source === 'yahoo' || e.kind === 'tag') throw new AppError(422, 'Only entries you typed can be deleted. A reported split can be undone instead.');
-    await c.query('delete from tg_events where id = $1', [e.id]); await settle(c, e.holding_id); return { ok: true };
+    await lockHolding(c, e.holding_id); await c.query('delete from tg_events where id = $1', [e.id]); await settle(c, e.holding_id); return { ok: true };
   }));
   r.patch('/holdings/:id', async (req) => {
     const { id } = Id.parse(req.params), b = z.object({ tag: TagIn.optional(), wrong_if: Why.optional() }).parse(req.body), x = req.ctx;
     return asUser(x, async (c) => {
-      const h = await mine(c, id); await c.query('update tg_holdings set tag = coalesce($2, tag), wrong_if = coalesce($3, wrong_if) where id = $1', [id, b.tag ?? null, b.wrong_if ?? null]);
+      await lockHolding(c, id); const h = await mine(c, id); await c.query('update tg_holdings set tag = coalesce($2, tag), wrong_if = coalesce($3, wrong_if) where id = $1', [id, b.tag ?? null, b.wrong_if ?? null]);
       if (b.tag && b.tag !== h.tag) await c.query(`insert into tg_events (household_id, owner_id, holding_id, kind, event_date, tag) values ($1,$2,$3,'tag',$4,$5)`, [x.householdId, x.userId, id, x.today, b.tag]);
       return { ok: true };
     });
   });
-  r.delete('/holdings/:id', async (req) => asUser(req.ctx, async (c) => { const h = await mine(c, Id.parse(req.params).id); await c.query('delete from tg_holdings where id = $1', [h.id]); await c.query('delete from assets where id = $1', [h.asset_id]); return { ok: true }; }));
+  r.delete('/holdings/:id', async (req) => asUser(req.ctx, async (c) => { const h = await mine(c, Id.parse(req.params).id); await lockHolding(c, h.id); await c.query('delete from tg_holdings where id = $1', [h.id]); await c.query('delete from assets where id = $1', [h.asset_id]); return { ok: true }; }));
 
   r.get('/settings', async (req) => asUser(req.ctx, settings));
   r.patch('/settings', async (req) => { const b = Limits.parse(req.body), k = Object.keys(b); return asUser(req.ctx, async (c) => { if (k.length) await c.query(`update tg_settings set ${k.map((n, i) => `${n} = $${i + 1}`).join(', ')} where user_id = app_user()`, Object.values(b)); return settings(c); }); });
