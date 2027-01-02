@@ -5,7 +5,7 @@ import { asReader, asSystem, asUser } from '../src/db.ts';
 import { outbox } from '../src/mail.ts';
 import { runRecurring } from '../src/recurring.ts';
 import { runReminders, type Sender } from '../src/reminders.ts';
-import { addMonths, monthStart } from '../src/util.ts';
+import { addDays, addMonths, monthStart } from '../src/util.ts';
 import { fakeMarket, app, boot, client, day, dmy, family, PW, setMyr, today, upload, type Client } from './helpers.ts';
 
 let admin: Client, member: Client, cat: (n: string) => string;
@@ -582,6 +582,14 @@ describe('alerts', () => {
     expect(await mk('Netflix', 'auto', 20, 22)).toBeGreaterThan(1); await mk('Power', 'review', 100, 110); await mk('Water', 'review', 100, 130); await mk('Cheaper', 'auto', 20, 19);
     expect((await admin('GET', '/alerts')).filter((a: Alert) => a.key.startsWith('hike')).map((a: Alert) => a.title).sort()).toEqual(['Netflix went up', 'Water went up']);
   });
+  it('shows the months behind each average, without one-offs or a first month that started late', async () => {
+    const m = (n: number) => addMonths(monthStart(today), -n), add = (d: string, amount: number, c: string, extra = {}) => admin('POST', '/transactions', { date: d, description: 'x', amount, categoryId: cat(c), ...extra }), row = async (name: string) => { const d = await admin('GET', '/dashboard'); return { months: d.averageMonths, ...d.categories.find((k: any) => k.category === name) }; };
+    await add(addDays(m(3), 19), 10, 'Grocery'); expect(await row('Grocery')).toMatchObject({ months: [m(3)], average: 10 });
+    await add(addDays(m(2), 2), 300, 'Grocery'); await add(addDays(m(1), 2), 100, 'Grocery'); await add(addDays(m(1), 3), 900, 'Grocery', { irregular: true }); await add(today, 40, 'Telco');
+    expect(await row('Grocery')).toMatchObject({ months: [m(2), m(1)], now: 0, average: 200, oneOffs: 900, past: [{ month: m(1), amount: 100 }, { month: m(2), amount: 300 }] }); expect(await row('Telco')).toMatchObject({ now: 40, average: 0 });
+    // Usual spending not seen yet this month stays near the top, not cut off the end.
+    expect((await admin('GET', '/dashboard')).categories.map((k: any) => k.category)).toEqual(['Grocery', 'Telco']);
+  });
   it('flags everyday categories more than 15% above the 3-month average', async () => {
     const m0 = monthStart(today), spend = (date: string, amount: number, c: string) => admin('POST', '/transactions', { date, description: `${c} ${date}`, amount, categoryId: cat(c) });
     for (const k of [1, 2, 3]) { await spend(addMonths(m0, -k), 400, 'Grocery'); await spend(addMonths(m0, -k), 400, 'Foods – Restaurant'); }
@@ -623,7 +631,7 @@ describe('card bills', () => {
     const b = await admin('PATCH', url, { bank_amount: 425.25 }); expect(b).toMatchObject({ toPay: 425.25, entries: 545.75, difference: 120.5, suggest: { to: N } }); expect(b.suggest.items.map((i: any) => i.id)).toEqual([t.late.id]);
     await admin('POST', `${next}/move`, { ids: [t.late.id] });
     expect(await admin('GET', url)).toMatchObject({ entries: 425.25, difference: 0 }); const n = await admin('GET', next); expect(n).toMatchObject({ entries: 180.5 }); expect(n.items.find((i: any) => i.id === t.late.id)).toMatchObject({ carried: true, date: day(-7) });
-    expect(await spend(admin)).toBeGreaterThan(0); // the purchase keeps its own date
+    expect((await admin('GET', `/dashboard?month=${monthStart(day(-7))}`)).outflow).toBeGreaterThan(0); // the purchase keeps its own date
     // Moved one too many: the app offers to bring it back.
     const c = await admin('PATCH', url, { bank_amount: 545.75 }); expect(c.suggest).toMatchObject({ to: M }); expect(c.suggest.items.map((i: any) => i.id)).toEqual([t.late.id]);
     await admin('POST', `${url}/move`, { ids: [t.late.id] }); expect(await admin('GET', url)).toMatchObject({ entries: 545.75, difference: 0 });

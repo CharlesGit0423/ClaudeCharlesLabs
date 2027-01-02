@@ -9,6 +9,7 @@
   "scripts": {
     "setup": "tsx scripts/setup.ts",
     "setup:trade": "tsx scripts/setup-trade.ts",
+    "claude": "tsx scripts/claude-key.ts",
     "migrate": "tsx --env-file-if-exists=.env server/src/migrate.ts",
     "seed:demo": "tsx --env-file-if-exists=.env scripts/seed-demo.ts",
     "dev": "tsx watch --env-file-if-exists=.env server/src/main.ts",

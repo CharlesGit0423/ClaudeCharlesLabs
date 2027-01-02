@@ -19,11 +19,15 @@ export function TrendChart({ data }: { data: { month: string; income: number; ou
       </svg>{on !== null && <div className="tip" style={{ left: `${(L + band * (on + .5)) / W * 100}%` }}><b>{monthName(data[on].month, true)}</b><span><i className="s1" />{money(data[on].income)}</span><span><i className="s2" />{money(data[on].outflow)}</span></div>}</div>}
   </figure>;
 }
-/** This month by category, against the 3-month average (the tick). */
-export function CategoryBars({ data }: { data: { group: string; category: string; now: number; average: number | null; change: number | null }[] }) {
-  const max = Math.max(1, ...data.flatMap((d) => [d.now, d.average ?? 0]));
-  return <div className="bars"><p className="muted legend-line"><i className="tick" />3-month average</p>{data.map((d) => <div key={d.group + d.category} className="bar" tabIndex={0} title={`${d.category}: ${money(d.now)}${d.average === null ? '' : `, average ${money(d.average)}`}`}>
-    <span>{d.category}</span><div><i style={{ width: `${Math.max(0, d.now) / max * 100}%` }} />{d.average !== null && <b style={{ left: `${Math.max(0, d.average) / max * 100}%` }} />}</div><span className="n">{money(d.now, 'SGD', 0)}<small>{d.change === null || Math.abs(d.change) < 1 ? 'as usual' : `${d.change > 0 ? '+' : '−'}${compact(Math.abs(d.change))} vs avg`}</small></span></div>)}</div>;
+type Cat = { group: string; category: string; now: number; average: number | null; change: number | null; past: { month: string; amount: number }[]; oneOffs: number };
+/** A month by category, against the average of the months before it (the tick). Opening a row shows the months behind its average. */
+export function CategoryBars({ data, months, isNow }: { data: Cat[]; months: string[]; isNow: boolean }) {
+  const max = Math.max(1, ...data.flatMap((d) => [d.now, d.average ?? 0])), S = (n: number) => money(n, 'SGD', 0), names = months.map((m) => monthName(m)), list = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0];
+  // A month that is still running is not "below average", so it says what is usual instead.
+  const note = (d: Cat) => d.average === null ? '' : d.average < 1 ? `none in ${list}` : Math.abs(d.change!) < Math.max(1, d.average * .02) ? 'as usual' : d.change! > 0 ? `${S(d.change!)} above usual` : isNow ? `usually ${S(d.average)}` : `${S(-d.change!)} below usual`;
+  return <div className="bars">{names.length > 0 ? <p className="muted legend-line"><i className="tick" />Average of {list}{isNow && ', for a full month'}</p> : <p className="muted">No earlier month to compare with yet.</p>}{data.map((d) => <details key={d.group + d.category}><summary className="bar">
+    <span>{d.category}</span><div><i style={{ width: `${Math.max(0, d.now) / max * 100}%` }} />{d.average !== null && d.average >= 1 && <b style={{ left: `${d.average / max * 100}%` }} />}</div><span className="n">{S(d.now)}<small>{note(d)}</small></span></summary>
+    <dl className="kv">{[...d.past].reverse().map((p) => [<dt key={p.month}>{monthName(p.month, true)}</dt>, <dd key={p.month + 'v'}>{money(p.amount)}</dd>])}{d.average !== null && <><dt>Average</dt><dd>{money(d.average)}</dd></>}{d.oneOffs !== 0 && <><dt>One-offs, left out</dt><dd>{money(d.oneOffs)}</dd></>}</dl></details>)}</div>;
 }
 /** Month-end cash, with an optional second line for a what-if. The month list on the page (or the table) holds the exact values. */
 export function BalanceChart({ months, after, floor = 0 }: { months: { month: string; closing: number }[]; after?: { month: string; closing: number }[]; floor?: number }) {
