@@ -45,7 +45,7 @@ Do not put PostgreSQL's data folder in OneDrive or another synced folder; syncin
 |---|---|
 | `APP_URL` | Links in emails, request checks and biometrics. Must be the exact address you open. HTTPS is required for push and Face ID, except on localhost. |
 | `SMTP_URL` | Real email (reminders, resets, invites), e.g. `smtps://user:pass@smtp.example.com`. Without it, emails print to the server log in development and fail in production. |
-| `ANTHROPIC_API_KEY` | Optional. See below. |
+| `ANTHROPIC_API_KEY` | Optional. Run `npm run claude` to check and save it. See below. |
 | `MARKET_DATA` | `yahoo` (default) or `none` |
 | `TRUST_PROXY` | `true` behind a reverse proxy, so rate limits see real addresses |
 

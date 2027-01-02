@@ -10,7 +10,7 @@ let problem = '';
 export const llmProblem = () => problem;
 export function explain(e: unknown) {
   const { status, message = '' } = e as { status?: number; message?: string };
-  return /credit balance|billing/i.test(message) ? 'Your Claude API account has no credit left. Add some at platform.claude.com.' : status === 401 || status === 403 ? 'Claude did not accept the API key. Check ANTHROPIC_API_KEY in the .env file, then restart the app.'
+  return /credit balance|billing/i.test(message) ? 'Your Claude API account has no credit left. Add some at platform.claude.com.' : status === 401 || status === 403 ? 'Claude did not accept the API key. On the laptop, close the app, run: npm run claude, then start it again.'
     : status === 429 || status === 529 ? 'Claude is busy or your usage limit is reached. Try again later.' : status === 400 || status === 404 ? 'Claude refused the request. The app’s window on the laptop shows why.' : 'Claude did not answer. Check the laptop’s internet connection and try again.';
 }
 
