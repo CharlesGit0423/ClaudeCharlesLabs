@@ -41,7 +41,7 @@ def read_universe():
         f = LISTS / f'{market.lower()}.csv'
         if not f.exists(): continue
         with f.open(encoding='utf-8') as h:
-            for r in csv.DictReader(x for x in h if not x.startswith('#')): out.append({'symbol': r['symbol'], 'name': r['name'], 'market': market, 'currency': currency, 'lot_size': int(r.get('lot_size') or LOT[market]), 'sector': r.get('sector') or None, 'industry': r.get('industry') or None})
+            for r in csv.DictReader(x for x in h if not x.startswith('#')): out.append({'symbol': r['symbol'], 'name': r['name'], 'market': market, 'currency': r.get('currency') or currency, 'lot_size': int(r.get('lot_size') or LOT[market]), 'sector': r.get('sector') or None, 'industry': r.get('industry') or None})
     return out
 
 

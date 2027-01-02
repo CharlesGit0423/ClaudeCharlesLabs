@@ -1,0 +1,103 @@
+# S&P 100, Wikipedia, members as of 2026-09-21. Checked 2027-01-02.
+symbol,name,sector,industry,lot_size
+AAPL,Apple Inc.,,,1
+ABBV,AbbVie Inc.,,,1
+ABT,Abbott Laboratories,,,1
+ACN,Accenture plc,,,1
+ADBE,Adobe Inc.,,,1
+AMAT,"Applied Materials, Inc.",,,1
+AMD,"Advanced Micro Devices, Inc.",,,1
+AMGN,Amgen Inc.,,,1
+AMT,American Tower Corporation,,,1
+AMZN,"Amazon.com, Inc.",,,1
+ANET,"Arista Networks, Inc.",,,1
+AVGO,Broadcom Inc.,,,1
+AXP,American Express Company,,,1
+BA,The Boeing Company,,,1
+BAC,Bank of America Corporation,,,1
+BKNG,Booking Holdings Inc.,,,1
+BLK,"BlackRock, Inc.",,,1
+BMY,Bristol-Myers Squibb Company,,,1
+BNY,The Bank of New York Mellon Corporation,,,1
+BRK-B,Berkshire Hathaway Inc.,,,1
+C,Citigroup Inc.,,,1
+CAT,Caterpillar Inc.,,,1
+CMCSA,Comcast Corporation,,,1
+COF,Capital One Financial Corporation,,,1
+COP,ConocoPhillips,,,1
+COST,Costco Wholesale Corporation,,,1
+CRM,"Salesforce, Inc.",,,1
+CSCO,"Cisco Systems, Inc.",,,1
+CVS,CVS Health Corporation,,,1
+CVX,Chevron Corporation,,,1
+DE,Deere & Company,,,1
+DELL,Dell Technologies Inc.,,,1
+DHR,Danaher Corporation,,,1
+DIS,The Walt Disney Company,,,1
+DUK,Duke Energy Corporation,,,1
+EMR,Emerson Electric Co.,,,1
+FDX,FedEx Corporation,,,1
+GD,General Dynamics Corporation,,,1
+GE,GE Aerospace,,,1
+GEV,GE Vernova Inc.,,,1
+GILD,"Gilead Sciences, Inc.",,,1
+GM,General Motors Company,,,1
+GOOG,Alphabet Inc.,,,1
+GOOGL,Alphabet Inc.,,,1
+GS,"The Goldman Sachs Group, Inc.",,,1
+HD,"The Home Depot, Inc.",,,1
+IBM,International Business Machines Corporation,,,1
+INTC,Intel Corporation,,,1
+INTU,Intuit Inc.,,,1
+ISRG,"Intuitive Surgical, Inc.",,,1
+JNJ,Johnson & Johnson,,,1
+JPM,JPMorgan Chase & Co.,,,1
+KO,The Coca-Cola Company,,,1
+LIN,Linde plc,,,1
+LLY,Eli Lilly and Company,,,1
+LMT,Lockheed Martin Corporation,,,1
+LOW,"Lowe's Companies, Inc.",,,1
+LRCX,Lam Research Corporation,,,1
+MA,Mastercard Incorporated,,,1
+MCD,McDonald's Corporation,,,1
+MDLZ,"Mondelez International, Inc.",,,1
+MDT,Medtronic plc,,,1
+META,"Meta Platforms, Inc.",,,1
+MMM,3M Company,,,1
+MO,"Altria Group, Inc.",,,1
+MRK,"Merck & Co., Inc.",,,1
+MS,Morgan Stanley,,,1
+MSFT,Microsoft Corporation,,,1
+MU,"Micron Technology, Inc.",,,1
+NEE,"NextEra Energy, Inc.",,,1
+NFLX,"Netflix, Inc.",,,1
+NOW,"ServiceNow, Inc.",,,1
+NVDA,NVIDIA Corporation,,,1
+ORCL,Oracle Corporation,,,1
+PANW,"Palo Alto Networks, Inc.",,,1
+PEP,"PepsiCo, Inc.",,,1
+PFE,Pfizer Inc.,,,1
+PG,The Procter & Gamble Company,,,1
+PLTR,Palantir Technologies Inc.,,,1
+PM,Philip Morris International Inc.,,,1
+QCOM,QUALCOMM Incorporated,,,1
+RTX,RTX Corporation,,,1
+SBUX,Starbucks Corporation,,,1
+SCHW,The Charles Schwab Corporation,,,1
+SNDK,Sandisk Corporation,,,1
+SO,The Southern Company,,,1
+T,AT&T Inc.,,,1
+TMO,Thermo Fisher Scientific Inc.,,,1
+TMUS,"T-Mobile US, Inc.",,,1
+TSLA,"Tesla, Inc.",,,1
+TXN,Texas Instruments Incorporated,,,1
+UBER,"Uber Technologies, Inc.",,,1
+UNH,UnitedHealth Group Incorporated,,,1
+UNP,Union Pacific Corporation,,,1
+UPS,"United Parcel Service, Inc.",,,1
+USB,U.S. Bancorp,,,1
+V,Visa Inc.,,,1
+VZ,Verizon Communications Inc.,,,1
+WFC,Wells Fargo & Company,,,1
+WMT,Walmart Inc.,,,1
+XOM,ExxonMobil Holdings Corporation,,,1

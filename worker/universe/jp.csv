@@ -1,0 +1,227 @@
+# Nikkei 225, Wikipedia as of April 2026 plus the 2026-10-01 review. Checked 2027-01-02.
+symbol,name,sector,industry,lot_size
+1332.T,Nissui Corporation,,,100
+1605.T,Inpex Corporation,,,100
+1721.T,COMSYS Holdings Corporation,,,100
+1801.T,Taisei Corporation,,,100
+1802.T,Obayashi Corporation,,,100
+1803.T,Shimizu Corporation,,,100
+1808.T,HASEKO Corporation,,,100
+1812.T,Kajima Corporation,,,100
+1925.T,"Daiwa House Industry Co., Ltd.",,,100
+1928.T,"Sekisui House, Ltd.",,,100
+1963.T,JGC Holdings Corporation,,,100
+2002.T,Nisshin Seifun Group Inc.,,,100
+2269.T,"Meiji Holdings Co., Ltd.",,,100
+2282.T,NH Foods Ltd.,,,100
+2413.T,"M3, Inc.",,,100
+2432.T,"DeNA Co., Ltd.",,,100
+2501.T,Sapporo Breweries Limited,,,100
+2502.T,"Asahi Group Holdings, Ltd.",,,100
+2503.T,"Kirin Holdings Company, Limited",,,100
+2768.T,Sojitz Corporation,,,100
+2801.T,Kikkoman Corporation,,,100
+2802.T,"Ajinomoto Co., Inc.",,,100
+285A.T,Kioxia Holdings Corporation,,,100
+2871.T,Nichirei Corporation,,,100
+2914.T,Japan Tobacco Inc.,,,100
+3086.T,"J. Front Retailing Co., Ltd.",,,100
+3092.T,"ZOZO, Inc.",,,100
+3099.T,Isetan Mitsukoshi Holdings Ltd.,,,100
+3289.T,Tokyu Fudosan Holdings Corporation,,,100
+3382.T,"Seven & i Holdings Co., Ltd.",,,100
+3401.T,Teijin Limited,,,100
+3402.T,"Toray Industries, Inc.",,,100
+3405.T,"Kuraray Co., Ltd.",,,100
+3407.T,Asahi Kasei Corporation,,,100
+3436.T,Sumco Corporation,,,100
+3659.T,"NEXON Co., Ltd.",,,100
+3697.T,SHIFT Inc.,,,100
+3861.T,Oji Holdings Corporation,,,100
+4004.T,Resonac Holdings Corporation,,,100
+4005.T,"Sumitomo Chemical Company, Limited",,,100
+4021.T,Nissan Chemical Corporation,,,100
+4042.T,Tosoh Corporation,,,100
+4043.T,Tokuyama Corporation,,,100
+4061.T,Denka Company Limited,,,100
+4063.T,"Shin-Etsu Chemical Co., Ltd.",,,100
+4151.T,"Kyowa Kirin Co., Ltd.",,,100
+4183.T,"Mitsui Chemicals, Inc.",,,100
+4188.T,Mitsubishi Chemical Group Corporation,,,100
+4208.T,UBE Corporation,,,100
+4307.T,"Nomura Research Institute, Ltd.",,,100
+4324.T,Dentsu Group Inc.,,,100
+4385.T,"Mercari, Inc.",,,100
+4452.T,Kao Corporation,,,100
+4502.T,Takeda Pharmaceutical Company Limited,,,100
+4503.T,Astellas Pharma Inc.,,,100
+4506.T,"Sumitomo Pharma Co., Ltd.",,,100
+4507.T,"Shionogi & Co., Ltd.",,,100
+4519.T,"Chugai Pharmaceutical Co., Ltd.",,,100
+4523.T,"Eisai Co., Ltd.",,,100
+4543.T,Terumo Corporation,,,100
+4568.T,"Daiichi Sankyo Company, Limited",,,100
+4578.T,"Otsuka Holdings Co., Ltd.",,,100
+4661.T,"Oriental Land Co., Ltd.",,,100
+4689.T,LY Corporation,,,100
+4704.T,Trend Micro Incorporated,,,100
+4751.T,"CyberAgent, Inc.",,,100
+4755.T,"Rakuten Group, Inc.",,,100
+4901.T,FUJIFILM Holdings Corporation,,,100
+4911.T,"Shiseido Company, Limited",,,100
+5016.T,JX Advanced Metals Corporation,,,100
+5019.T,"Idemitsu Kosan Co.,Ltd.",,,100
+5020.T,"ENEOS Holdings, Inc.",,,100
+5101.T,"The Yokohama Rubber Company, Limited",,,100
+5108.T,Bridgestone Corporation,,,100
+5201.T,AGC Inc.,,,100
+5214.T,"Nippon Electric Glass Co., Ltd.",,,100
+5233.T,Taiheiyo Cement Corporation,,,100
+5301.T,"Tokai Carbon Co., Ltd.",,,100
+5332.T,TOTO LTD.,,,100
+5333.T,NGK Corporation,,,100
+5401.T,Nippon Steel Corporation,,,100
+5406.T,"Kobe Steel, Ltd.",,,100
+5411.T,"JFE Holdings, Inc.",,,100
+5631.T,"The Japan Steel Works, Ltd.",,,100
+5706.T,"Mitsui Kinzoku Company, Limited",,,100
+5711.T,Mitsubishi Materials Corporation,,,100
+5713.T,"Sumitomo Metal Mining Co., Ltd.",,,100
+5714.T,"Dowa Holdings Co., Ltd.",,,100
+5801.T,"Furukawa Electric Co., Ltd.",,,100
+5802.T,"Sumitomo Electric Industries, Ltd.",,,100
+5803.T,Fujikura Ltd.,,,100
+5831.T,"Shizuoka Financial Group,Inc.",,,100
+6098.T,"Recruit Holdings Co., Ltd.",,,100
+6103.T,Okuma Corporation,,,100
+6113.T,"Amada Co., Ltd.",,,100
+6146.T,Disco Corporation,,,100
+6178.T,"Japan Post Holdings Co., Ltd.",,,100
+6273.T,SMC Corporation,,,100
+6301.T,Komatsu Ltd.,,,100
+6302.T,"Sumitomo Heavy Industries, Ltd.",,,100
+6305.T,"Hitachi Construction Machinery Co., Ltd.",,,100
+6326.T,Kubota Corporation,,,100
+6361.T,Ebara Corporation,,,100
+6367.T,"Daikin Industries,Ltd.",,,100
+6471.T,NSK Ltd.,,,100
+6472.T,NTN Corporation,,,100
+6473.T,JTEKT Corporation,,,100
+6479.T,MINEBEA MITSUMI Inc.,,,100
+6501.T,"Hitachi, Ltd.",,,100
+6503.T,Mitsubishi Electric Corporation,,,100
+6504.T,"Fuji Electric Co., Ltd.",,,100
+6506.T,YASKAWA Electric Corporation,,,100
+6525.T,Kokusai Electric Corporation,,,100
+6526.T,Socionext Inc.,,,100
+6532.T,"Baycurrent, Inc.",,,100
+6594.T,Nidec Corporation,,,100
+6645.T,OMRON Corporation,,,100
+6701.T,NEC Corporation,,,100
+6702.T,Fujitsu Limited,,,100
+6723.T,Renesas Electronics Corporation,,,100
+6724.T,Seiko Epson Corporation,,,100
+6752.T,Panasonic Holdings Corporation,,,100
+6753.T,Sharp Corporation,,,100
+6758.T,Sony Group Corporation,,,100
+6762.T,TDK Corporation,,,100
+6770.T,"Alps Alpine Co., Ltd.",,,100
+6841.T,Yokogawa Electric Corporation,,,100
+6857.T,Advantest Corporation,,,100
+6861.T,Keyence Corporation,,,100
+6902.T,DENSO Corporation,,,100
+6920.T,Lasertec Corporation,,,100
+6954.T,Fanuc Corporation,,,100
+6963.T,"ROHM Co., Ltd.",,,100
+6971.T,Kyocera Corporation,,,100
+6976.T,"Taiyo Yuden Co., Ltd.",,,100
+6981.T,"Murata Manufacturing Co., Ltd.",,,100
+6988.T,Nitto Denko Corporation,,,100
+7011.T,"Mitsubishi Heavy Industries, Ltd.",,,100
+7012.T,"Kawasaki Heavy Industries, Ltd.",,,100
+7013.T,IHI Corporation,,,100
+7186.T,"Yokohama Financial Group, Inc.",,,100
+7201.T,"Nissan Motor Co., Ltd.",,,100
+7202.T,Isuzu Motors Limited,,,100
+7203.T,Toyota Motor Corporation,,,100
+7211.T,Mitsubishi Motors Corporation,,,100
+7261.T,Mazda Motor Corporation,,,100
+7267.T,"Honda Motor Co., Ltd.",,,100
+7269.T,Suzuki Motor Corporation,,,100
+7270.T,Subaru Corporation,,,100
+7272.T,"Yamaha Motor Co., Ltd.",,,100
+7453.T,"Ryohin Keikaku Co., Ltd.",,,100
+7532.T,Pan Pacific International Holdings Corporation,,,100
+7731.T,Nikon Corporation,,,100
+7733.T,Olympus Corporation,,,100
+7735.T,"SCREEN Holdings Co., Ltd.",,,100
+7741.T,HOYA Corporation,,,100
+7751.T,Canon Inc.,,,100
+7752.T,"Ricoh Company, Ltd.",,,100
+7832.T,BANDAI NAMCO Holdings Inc.,,,100
+7911.T,TOPPAN Holdings Inc.,,,100
+7912.T,"Dai Nippon Printing Co., Ltd.",,,100
+7951.T,Yamaha Corporation,,,100
+7974.T,"Nintendo Co., Ltd.",,,100
+8001.T,ITOCHU Corporation,,,100
+8002.T,Marubeni Corporation,,,100
+8015.T,Toyota Tsusho Corporation,,,100
+8031.T,"Mitsui & Co., Ltd.",,,100
+8035.T,Tokyo Electron Limited,,,100
+8053.T,Sumitomo Corporation,,,100
+8058.T,Mitsubishi Corporation,,,100
+8233.T,"Takashimaya Company, Limited",,,100
+8252.T,"Marui Group Co., Ltd.",,,100
+8253.T,"Credit Saison Co., Ltd.",,,100
+8267.T,"Aeon Co., Ltd.",,,100
+8304.T,"Aozora Bank, Ltd.",,,100
+8306.T,"Mitsubishi UFJ Financial Group, Inc.",,,100
+8308.T,"Resona Holdings, Inc.",,,100
+8309.T,"Sumitomo Mitsui Trust Group, Inc.",,,100
+8316.T,"Sumitomo Mitsui Financial Group, Inc.",,,100
+8331.T,"The Chiba Bank, Ltd.",,,100
+8354.T,"Fukuoka Financial Group, Inc.",,,100
+8411.T,"Mizuho Financial Group, Inc.",,,100
+8591.T,ORIX Corporation,,,100
+8601.T,Daiwa Securities Group Inc.,,,100
+8604.T,"Nomura Holdings, Inc.",,,100
+8630.T,"Sompo Holdings, Inc.",,,100
+8697.T,"Japan Exchange Group, Inc.",,,100
+8725.T,"MS&AD Insurance Group Holdings, Inc.",,,100
+8750.T,"Daiichi Life Group, Inc.",,,100
+8766.T,"Tokio Marine Holdings, Inc.",,,100
+8795.T,"T&D Holdings, Inc.",,,100
+8801.T,"Mitsui Fudosan Co., Ltd.",,,100
+8802.T,"Mitsubishi Estate Co., Ltd.",,,100
+8804.T,"Tokyo Tatemono Co., Ltd.",,,100
+8830.T,"Sumitomo Realty & Development Co., Ltd.",,,100
+9001.T,"Tobu Railway Co., Ltd.",,,100
+9005.T,Tokyu Corporation,,,100
+9007.T,"Odakyu Electric Railway Co., Ltd.",,,100
+9008.T,Keio Corporation,,,100
+9009.T,"Keisei Electric Railway Co., Ltd.",,,100
+9020.T,East Japan Railway Company,,,100
+9021.T,West Japan Railway Company,,,100
+9022.T,Central Japan Railway Company,,,100
+9064.T,"Yamato Holdings Co., Ltd.",,,100
+9101.T,Nippon Yusen Kabushiki Kaisha,,,100
+9104.T,"Mitsui O.S.K. Lines, Ltd.",,,100
+9107.T,"Kawasaki Kisen Kaisha, Ltd.",,,100
+9147.T,"Nippon Express Holdings, Inc.",,,100
+9201.T,"Japan Airlines Co., Ltd.",,,100
+9202.T,ANA Holdings Inc.,,,100
+9432.T,"NTT, Inc.",,,100
+9433.T,KDDI Corporation,,,100
+9434.T,SoftBank Corp.,,,100
+9501.T,"Tokyo Electric Power Company Holdings, Incorporated",,,100
+9502.T,"Chubu Electric Power Company, Incorporated",,,100
+9503.T,"The Kansai Electric Power Company, Incorporated",,,100
+9531.T,"Tokyo Gas Co.,Ltd.",,,100
+9532.T,"Osaka Gas Co., Ltd.",,,100
+9602.T,"Toho Co., Ltd.",,,100
+9697.T,"Capcom Co., Ltd.",,,100
+9735.T,"SECOM CO., LTD.",,,100
+9766.T,Konami Group Corporation,,,100
+9843.T,"Nitori Holdings Co., Ltd.",,,100
+9983.T,"Fast Retailing Co., Ltd.",,,100
+9984.T,SoftBank Group Corp.,,,100

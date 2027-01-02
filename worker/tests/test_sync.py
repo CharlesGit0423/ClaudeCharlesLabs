@@ -122,3 +122,10 @@ def test_adding_a_share(conn):
     assert conn.execute('select count(*) from tg_instruments').fetchone()[0] == 0  # no prices, so nothing is kept
     sync.run(conn, 'share', Full({'ES3.SI': PriceData(bars(), [], 'SGD')}, profile=p), 'ES3.SI', now=NOW)
     assert dict(conn.execute('select rule, status from tg_scores').fetchall()) == {'trade': 'ok', 'long': 'not_enough_data'}
+
+
+def test_lists_are_complete_and_priced_in_the_right_currency():
+    rows = sync.read_universe(); count = lambda m: sum(r['market'] == m for r in rows)
+    assert {m: count(m) for m in ('US', 'SG', 'HK', 'JP')} == {'US': 101, 'SG': 30, 'HK': 95, 'JP': 225}
+    by = {r['symbol']: r for r in rows}; assert len(by) == len(rows)
+    assert by['J36.SI']['currency'] == 'USD' and by['D05.SI']['currency'] == 'SGD' and by['0005.HK']['lot_size'] == 400
