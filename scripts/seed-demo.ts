@@ -50,5 +50,10 @@ await call('PATCH', `/v1/retirement/plans/${plan.id}`, { visibility: S, inputs: 
   family: { ...pi.family, hope: 60 }, medical: { monthly: 80, reserve: 50000, newCover: 2500 }, money: { ...pi.money, investPct: 50, cpfPayouts: [{ stopAge: 55, monthly: 1500 }, { stopAge: 65, monthly: 2100 }] },
   living: { ...pi.living, nowMust: 2200, nowNice: 1100, sgMust: 1900, sgNice: 900, myMust: 3500, myNice: 1500, homeSg: 150, homeMy: 200, travelBetween: 900, tripCost: 2500, tripsAYear: 2, stages: [{ years: 5, myPct: 0 }, { years: null, myPct: 80 }] },
   policies: pi.policies.map((p: any) => p.name === 'Demo child whole life' ? { ...p, pay: 'age', payUntil: 60, payout: 'cash', payoutAge: 62, low: 30000, mid: 42000, high: 55000 } : p) } });
+// A watchlist without prices: made-up prices under real names would mislead. The first TradeGuard update fills them in.
+await asSystem(async (c) => {
+  await c.query(`insert into tg_instruments (symbol, name, market, currency) values ('D05.SI', 'DBS Group Holdings Ltd', 'SG', 'SGD'), ('0700.HK', 'Tencent Holdings Limited', 'HK', 'HKD'), ('AAPL', 'Apple Inc.', 'US', 'USD') on conflict do nothing`);
+  await c.query(`with w as (insert into tg_watchlists (household_id, owner_id, name) select household_id, id, 'Demo watchlist' from users where email = 'demo@example.com' returning id) insert into tg_watchlist_items (watchlist_id, symbol, rule) select w.id, s, r from w, (values ('D05.SI', 'long'), ('0700.HK', 'trade'), ('AAPL', 'long')) v (s, r)`);
+});
 console.log('Demo ready. Sign in with demo@example.com / demo-password-123');
 await app.close(); await pool.end();

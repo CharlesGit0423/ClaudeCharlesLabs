@@ -1,0 +1,103 @@
+# S&P 100, Wikipedia, members as of 2026-09-21. Checked 2027-01-02.
+symbol,name,sector,industry,lot_size
+AAPL,Apple Inc.,Technology,Consumer Electronics,1
+ABBV,AbbVie Inc.,Healthcare,Drug Manufacturers—General,1
+ABT,Abbott Laboratories,Healthcare,Medical Devices,1
+ACN,Accenture plc,Technology,Information Technology Services,1
+ADBE,Adobe Inc.,Technology,Software—Application,1
+AMAT,"Applied Materials, Inc.",Technology,Semiconductor Equipment & Materials,1
+AMD,"Advanced Micro Devices, Inc.",Technology,Semiconductors,1
+AMGN,Amgen Inc.,Healthcare,Drug Manufacturers—General,1
+AMT,American Tower Corporation,Real Estate,REIT—Specialty,1
+AMZN,"Amazon.com, Inc.",Consumer Cyclical,Internet Retail,1
+ANET,"Arista Networks, Inc.",Technology,Computer Hardware,1
+AVGO,Broadcom Inc.,Technology,Semiconductors,1
+AXP,American Express Company,Financial Services,Credit Services,1
+BA,The Boeing Company,Industrials,Aerospace & Defense,1
+BAC,Bank of America Corporation,Financial Services,Banks—Diversified,1
+BKNG,Booking Holdings Inc.,Consumer Cyclical,Travel Services,1
+BLK,"BlackRock, Inc.",Financial Services,Asset Management,1
+BMY,Bristol-Myers Squibb Company,Healthcare,Drug Manufacturers—General,1
+BNY,The Bank of New York Mellon Corporation,Financial Services,Banks—Diversified,1
+BRK-B,Berkshire Hathaway Inc.,Financial Services,Insurance—Diversified,1
+C,Citigroup Inc.,Financial Services,Banks—Diversified,1
+CAT,Caterpillar Inc.,Industrials,Farm & Heavy Construction Machinery,1
+CMCSA,Comcast Corporation,Communication Services,Telecom Services,1
+COF,Capital One Financial Corporation,Financial Services,Credit Services,1
+COP,ConocoPhillips,Energy,Oil & Gas E&P,1
+COST,Costco Wholesale Corporation,Consumer Defensive,Discount Stores,1
+CRM,"Salesforce, Inc.",Technology,Software—Application,1
+CSCO,"Cisco Systems, Inc.",Technology,Communication Equipment,1
+CVS,CVS Health Corporation,Healthcare,Healthcare Plans,1
+CVX,Chevron Corporation,Energy,Oil & Gas Integrated,1
+DE,Deere & Company,Industrials,Farm & Heavy Construction Machinery,1
+DELL,Dell Technologies Inc.,Technology,Computer Hardware,1
+DHR,Danaher Corporation,Healthcare,Diagnostics & Research,1
+DIS,The Walt Disney Company,Communication Services,Entertainment,1
+DUK,Duke Energy Corporation,Utilities,Utilities—Regulated Electric,1
+EMR,Emerson Electric Co.,Industrials,Specialty Industrial Machinery,1
+FDX,FedEx Corporation,Industrials,Integrated Freight & Logistics,1
+GD,General Dynamics Corporation,Industrials,Aerospace & Defense,1
+GE,GE Aerospace,Industrials,Aerospace & Defense,1
+GEV,GE Vernova Inc.,Industrials,Specialty Industrial Machinery,1
+GILD,"Gilead Sciences, Inc.",Healthcare,Drug Manufacturers—General,1
+GM,General Motors Company,Consumer Cyclical,Auto Manufacturers,1
+GOOG,Alphabet Inc.,Communication Services,Internet Content & Information,1
+GOOGL,Alphabet Inc.,Communication Services,Internet Content & Information,1
+GS,"The Goldman Sachs Group, Inc.",Financial Services,Capital Markets,1
+HD,"The Home Depot, Inc.",Consumer Cyclical,Home Improvement Retail,1
+IBM,International Business Machines Corporation,Technology,Information Technology Services,1
+INTC,Intel Corporation,Technology,Semiconductors,1
+INTU,Intuit Inc.,Technology,Software—Application,1
+ISRG,"Intuitive Surgical, Inc.",Healthcare,Medical Instruments & Supplies,1
+JNJ,Johnson & Johnson,Healthcare,Drug Manufacturers—General,1
+JPM,JPMorgan Chase & Co.,Financial Services,Banks—Diversified,1
+KO,The Coca-Cola Company,Consumer Defensive,Beverages—Non-Alcoholic,1
+LIN,Linde plc,Basic Materials,Specialty Chemicals,1
+LLY,Eli Lilly and Company,Healthcare,Drug Manufacturers—General,1
+LMT,Lockheed Martin Corporation,Industrials,Aerospace & Defense,1
+LOW,"Lowe's Companies, Inc.",Consumer Cyclical,Home Improvement Retail,1
+LRCX,Lam Research Corporation,Technology,Semiconductor Equipment & Materials,1
+MA,Mastercard Incorporated,Financial Services,Credit Services,1
+MCD,McDonald's Corporation,Consumer Cyclical,Restaurants,1
+MDLZ,"Mondelez International, Inc.",Consumer Defensive,Confectioners,1
+MDT,Medtronic plc,Healthcare,Medical Devices,1
+META,"Meta Platforms, Inc.",Communication Services,Internet Content & Information,1
+MMM,3M Company,Industrials,Conglomerates,1
+MO,"Altria Group, Inc.",Consumer Defensive,Tobacco,1
+MRK,"Merck & Co., Inc.",Healthcare,Drug Manufacturers—General,1
+MS,Morgan Stanley,Financial Services,Capital Markets,1
+MSFT,Microsoft Corporation,Technology,Software—Infrastructure,1
+MU,"Micron Technology, Inc.",Technology,Semiconductors,1
+NEE,"NextEra Energy, Inc.",Utilities,Utilities—Regulated Electric,1
+NFLX,"Netflix, Inc.",Communication Services,Entertainment,1
+NOW,"ServiceNow, Inc.",Technology,Software—Application,1
+NVDA,NVIDIA Corporation,Technology,Semiconductors,1
+ORCL,Oracle Corporation,Technology,Software—Infrastructure,1
+PANW,"Palo Alto Networks, Inc.",Technology,Software—Infrastructure,1
+PEP,"PepsiCo, Inc.",Consumer Defensive,Beverages—Non-Alcoholic,1
+PFE,Pfizer Inc.,Healthcare,Drug Manufacturers—General,1
+PG,The Procter & Gamble Company,Consumer Defensive,Household & Personal Products,1
+PLTR,Palantir Technologies Inc.,Technology,Software—Infrastructure,1
+PM,Philip Morris International Inc.,Consumer Defensive,Tobacco,1
+QCOM,QUALCOMM Incorporated,Technology,Semiconductors,1
+RTX,RTX Corporation,Industrials,Aerospace & Defense,1
+SBUX,Starbucks Corporation,Consumer Cyclical,Restaurants,1
+SCHW,The Charles Schwab Corporation,Financial Services,Capital Markets,1
+SNDK,Sandisk Corporation,Technology,Computer Hardware,1
+SO,The Southern Company,Utilities,Utilities—Regulated Electric,1
+T,AT&T Inc.,Communication Services,Telecom Services,1
+TMO,Thermo Fisher Scientific Inc.,Healthcare,Diagnostics & Research,1
+TMUS,"T-Mobile US, Inc.",Communication Services,Telecom Services,1
+TSLA,"Tesla, Inc.",Consumer Cyclical,Auto Manufacturers,1
+TXN,Texas Instruments Incorporated,Technology,Semiconductors,1
+UBER,"Uber Technologies, Inc.",Technology,Software—Application,1
+UNH,UnitedHealth Group Incorporated,Healthcare,Healthcare Plans,1
+UNP,Union Pacific Corporation,Industrials,Railroads,1
+UPS,"United Parcel Service, Inc.",Industrials,Integrated Freight & Logistics,1
+USB,U.S. Bancorp,Financial Services,Banks—Regional,1
+V,Visa Inc.,Financial Services,Credit Services,1
+VZ,Verizon Communications Inc.,Communication Services,Telecom Services,1
+WFC,Wells Fargo & Company,Financial Services,Banks—Diversified,1
+WMT,Walmart Inc.,Consumer Defensive,Discount Stores,1
+XOM,ExxonMobil Holdings Corporation,Energy,Oil & Gas Integrated,1

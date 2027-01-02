@@ -3,3 +3,8 @@ dist
 .env
 .git
 backups
+worker/.venv
+worker/tests
+**/__pycache__
+**/.pytest_cache
+.superpowers

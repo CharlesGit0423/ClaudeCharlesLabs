@@ -1,0 +1,97 @@
+# Hang Seng Index, Wikipedia plus the announced review changes up to November 2026 (95 members). Lot sizes: HKEX List of Securities, 2027-01-04. Checked 2027-01-02.
+symbol,name,sector,industry,lot_size
+0001.HK,CK Hutchison Holdings Limited,Industrials,Conglomerates,500
+0002.HK,CLP Holdings Limited,Utilities,Utilities—Regulated Electric,500
+0003.HK,The Hong Kong and China Gas Company Limited,Utilities,Utilities—Regulated Gas,1000
+0005.HK,HSBC Holdings plc,Financial Services,Banks—Diversified,400
+0006.HK,Power Assets Holdings Limited,Utilities,Utilities—Independent Power Producers,500
+0012.HK,Henderson Land Development Company Limited,Real Estate,Real Estate—Diversified,1000
+0016.HK,Sun Hung Kai Properties Limited,Real Estate,Real Estate—Development,500
+0027.HK,Galaxy Entertainment Group Limited,Consumer Cyclical,Resorts & Casinos,1000
+0066.HK,MTR Corporation Limited,Industrials,Railroads,500
+0101.HK,Hang Lung Properties Limited,Real Estate,Real Estate Services,1000
+0175.HK,Geely Automobile Holdings Limited,Consumer Cyclical,Auto Manufacturers,1000
+0241.HK,Alibaba Health Information Technology Limited,Healthcare,Pharmaceutical Retailers,500
+0267.HK,CITIC Limited,Industrials,Conglomerates,1000
+0285.HK,BYD Electronic (International) Company Limited,Technology,Electronic Components,500
+0288.HK,WH Group Limited,Consumer Defensive,Packaged Foods,500
+0291.HK,China Resources Beer (Holdings) Company Limited,Consumer Defensive,Beverages—Brewers,500
+0300.HK,"Midea Group Co., Ltd.",Consumer Cyclical,"Furnishings, Fixtures & Appliances",100
+0316.HK,Orient Overseas (International) Limited,Industrials,Marine Shipping,100
+0322.HK,Tingyi (Cayman Islands) Holding Corp.,Consumer Defensive,Packaged Foods,2000
+0386.HK,China Petroleum & Chemical Corporation,Energy,Oil & Gas Integrated,2000
+0388.HK,Hong Kong Exchanges and Clearing Limited,Financial Services,Financial Data & Stock Exchanges,100
+0669.HK,Techtronic Industries Company Limited,Industrials,Tools & Accessories,100
+0688.HK,China Overseas Land & Investment Limited,Real Estate,Real Estate—Development,500
+0700.HK,Tencent Holdings Limited,Communication Services,Internet Content & Information,100
+0728.HK,China Telecom Corporation Limited,Communication Services,Telecom Services,2000
+0762.HK,China Unicom (Hong Kong) Limited,Communication Services,Telecom Services,2000
+0823.HK,Link Real Estate Investment Trust,Real Estate,REIT—Retail,100
+0836.HK,China Resources Power Holdings Company Limited,Utilities,Utilities—Independent Power Producers,2000
+0857.HK,PetroChina Company Limited,Energy,Oil & Gas Integrated,2000
+0868.HK,Xinyi Glass Holdings Limited,Basic Materials,Building Materials,1000
+0883.HK,CNOOC Limited,Energy,Oil & Gas E&P,1000
+0939.HK,China Construction Bank Corporation,Financial Services,Banks—Diversified,1000
+0941.HK,China Mobile Limited,Communication Services,Telecom Services,500
+0960.HK,Longfor Group Holdings Limited,Real Estate,Real Estate—Development,500
+0968.HK,Xinyi Solar Holdings Limited,Technology,Solar,2000
+0981.HK,Semiconductor Manufacturing International Corporation,Technology,Semiconductors,500
+0992.HK,Lenovo Group Limited,Technology,Computer Hardware,2000
+1024.HK,Kuaishou Technology,Communication Services,Internet Content & Information,100
+1038.HK,CK Infrastructure Holdings Limited,Utilities,Utilities—Regulated Electric,500
+1044.HK,Hengan International Group Company Limited,Consumer Defensive,Household & Personal Products,500
+1088.HK,China Shenhua Energy Company Limited,Energy,Thermal Coal,500
+1093.HK,CSPC Pharmaceutical Group Limited,Healthcare,Drug Manufacturers—General,2000
+1099.HK,Sinopharm Group Co. Ltd.,Healthcare,Medical Distribution,400
+1109.HK,China Resources Land Limited,Real Estate,Real Estate—Development,500
+1113.HK,CK Asset Holdings Limited,Real Estate,Real Estate—Development,500
+1177.HK,Sino Biopharmaceutical Limited,Healthcare,Biotechnology,1000
+1209.HK,China Resources Mixc Lifestyle Services Limited,Real Estate,Real Estate Services,200
+1211.HK,BYD Company Limited,Consumer Cyclical,Auto Manufacturers,100
+1299.HK,AIA Group Limited,Financial Services,Insurance—Life,200
+1347.HK,Hua Hong Grace Semiconductor Limited,Technology,Semiconductors,1000
+1378.HK,China Hongqiao Group Limited,Basic Materials,Aluminum,500
+1398.HK,Industrial and Commercial Bank of China Limited,Financial Services,Banks—Diversified,1000
+1519.HK,J&T Global Express Limited,Industrials,Integrated Freight & Logistics,200
+1801.HK,"Innovent Biologics, Inc.",Healthcare,Biotechnology,500
+1810.HK,Xiaomi Corporation,Technology,Consumer Electronics,200
+1876.HK,Budweiser Brewing Company APAC Limited,Consumer Defensive,Beverages—Brewers,100
+1928.HK,Sands China Ltd.,Consumer Cyclical,Resorts & Casinos,400
+1929.HK,Chow Tai Fook Jewellery Group Limited,Consumer Cyclical,Luxury Goods,200
+1997.HK,Wharf Real Estate Investment Company Limited,Real Estate,Real Estate Services,1000
+2015.HK,Li Auto Inc.,Consumer Cyclical,Auto Manufacturers,100
+2020.HK,ANTA Sports Products Limited,Consumer Cyclical,Leisure,200
+2057.HK,ZTO Express (Cayman) Inc.,Industrials,Integrated Freight & Logistics,50
+2269.HK,WuXi Biologics (Cayman) Inc.,Healthcare,Biotechnology,500
+2313.HK,Shenzhou International Group Holdings Limited,Consumer Cyclical,Textile Manufacturing,100
+2318.HK,"Ping An Insurance (Group) Company of China, Ltd.",Financial Services,Insurance—Life,500
+2319.HK,China Mengniu Dairy Company Limited,Consumer Defensive,Packaged Foods,1000
+2331.HK,Li Ning Company Limited,Consumer Cyclical,Leisure,500
+2338.HK,"Weichai Power Co., Ltd.",Consumer Cyclical,Auto Manufacturers,1000
+2359.HK,"WuXi AppTec Co., Ltd.",Healthcare,Diagnostics & Research,100
+2382.HK,Sunny Optical Technology (Group) Company Limited,Technology,Electronic Components,100
+2388.HK,BOC Hong Kong (Holdings) Limited,Financial Services,Banks—Regional,500
+2600.HK,Aluminum Corporation of China Limited,Basic Materials,Aluminum,2000
+2618.HK,"JD Logistics, Inc.",Industrials,Integrated Freight & Logistics,100
+2628.HK,China Life Insurance Company Limited,Financial Services,Insurance—Life,1000
+2688.HK,ENN Energy Holdings Limited,Utilities,Utilities—Regulated Gas,100
+2899.HK,Zijin Mining Group Company Limited,Basic Materials,Gold,500
+3690.HK,Meituan,Consumer Cyclical,Internet Retail,100
+3692.HK,Hansoh Pharmaceutical Group Company Limited,Healthcare,Drug Manufacturers—Specialty & Generic,2000
+3750.HK,"Contemporary Amperex Technology Co., Limited",Industrials,Electrical Equipment & Parts,100
+3968.HK,"China Merchants Bank Co., Ltd.",Financial Services,Banks—Regional,500
+3988.HK,Bank of China Limited,Financial Services,Banks—Diversified,1000
+3993.HK,CMOC Group Limited,Basic Materials,Other Industrial Metals & Mining,500
+6160.HK,BeOne Medicines AG,Healthcare,Biotechnology,100
+6181.HK,"Laopu Gold Co., Ltd.",Consumer Cyclical,Luxury Goods,100
+6618.HK,JD Health International Inc.,Healthcare,Pharmaceutical Retailers,50
+6690.HK,"Haier Smart Home Co., Ltd.",Consumer Cyclical,"Furnishings, Fixtures & Appliances",200
+6862.HK,Haidilao International Holding Ltd.,Consumer Cyclical,Restaurants,1000
+9618.HK,"JD.com, Inc.",Consumer Cyclical,Internet Retail,50
+9633.HK,"Nongfu Spring Co., Ltd.",Consumer Defensive,Beverages—Non-Alcoholic,200
+9888.HK,"Baidu, Inc.",Communication Services,Internet Content & Information,50
+9901.HK,New Oriental Education & Technology Group Inc.,Consumer Defensive,Education & Training Services,100
+9961.HK,Trip.com Group Limited,Consumer Cyclical,Travel Services,50
+9988.HK,Alibaba Group Holding Limited,Consumer Cyclical,Internet Retail,100
+9992.HK,Pop Mart International Group Limited,Consumer Cyclical,Leisure,200
+9999.HK,"NetEase, Inc.",Communication Services,Electronic Gaming & Multimedia,100

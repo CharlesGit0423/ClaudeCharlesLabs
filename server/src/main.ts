@@ -6,6 +6,7 @@ import { fxToSgd, refreshStockPrices } from './market.ts';
 import { migrate } from './migrate.ts';
 import { runRecurring } from './recurring.ts';
 import { runReminders } from './reminders.ts';
+import { runDue } from './tradeguard/worker.ts';
 
 await migrate();
 const app = await buildApp();
@@ -29,6 +30,8 @@ async function tick() {
   await job('Reminders', () => runReminders());
   await job('Alerts', () => runAlerts());
   await job('Session cleanup', () => asSystem((c) => c.query(`delete from sessions where expires_at < now()`)));
+  // Not awaited: it can take many minutes, and allows one run at a time.
+  if (config.marketData !== 'none') void runDue().catch((e) => console.error('TradeGuard failed:', e));
   busy = false;
 }
 void tick();

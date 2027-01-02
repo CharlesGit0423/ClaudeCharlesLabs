@@ -55,7 +55,7 @@ Do not put PostgreSQL's data folder in OneDrive or another synced folder; syncin
 
 `docker-compose.yml` runs the app and PostgreSQL on port 3000 (local only). Put an HTTPS reverse proxy in front, and add `DB_PASSWORD`, `APP_URL`, `SMTP_URL` and `TRUST_PROXY=true` to `.env`. Run one app instance; it includes the hourly worker.
 
-**Backups:** schedule `scripts/backup.sh` (AES-256 via gpg, optional upload command; restore steps are in the file). On a new server, create the roles before restoring: `create role fwc_app; create role fwc_copilot;`. Keep the passphrase somewhere other than the server.
+**Backups:** schedule `scripts/backup.sh` (AES-256 via gpg, optional upload command; restore steps are in the file). On a new server, create the roles before restoring: `create role fwc_app; create role fwc_copilot; create role fwc_worker;`. Keep the passphrase somewhere other than the server.
 
 ## How it works
 
@@ -96,11 +96,38 @@ Eight short steps (family, children, loans, living, fixed bills, medical, insura
 
 It is an estimate, not licensed advice. It does not work out tax or CPF rules; enter amounts after tax.
 
+## TradeGuard
+
+Scores US, Singapore, Hong Kong and Japan shares from public prices and company figures. It explains what each score is made of. It does not tell you to trade, and the points are a starting choice that is not proven to predict returns.
+
+It needs Python 3.11 or later on the computer the app runs on (the Docker image already includes it):
+
+```bash
+npm run setup:trade
+```
+
+Restart the app. The first download starts by itself and takes a few minutes; until then the page says so.
+
+- **Two scores:** *Trade* is for weeks to months (trend, momentum, volume, volatility). *Long-term* is for years (valuation against similar companies, business health, long-term trend). Too little data gives "Not enough data", never a guess.
+- **Shares followed:** the S&P 100, Straits Times Index, Hang Seng Index and Nikkei 225, listed in `worker/universe/`. Index members change a few times a year, so those files need updating by hand. Any other share or fund on the four markets can be added to a watchlist by its Yahoo symbol, such as `D05.SI`, `0700.HK`, `7203.T` or `AAPL`.
+- **When it updates:** after each market closes on weekdays, and company figures in the evening. If the computer was off, it catches up when the app starts. A failed update keeps the last good prices and is shown on the page.
+- **Where data comes from:** Yahoo Finance's public pages, through the `yfinance` library, and exchange rates from Frankfurter with Yahoo as a fallback. Yahoo offers no promise of accuracy or availability, and its terms allow personal use only. Only share symbols are sent, never anything about your family. The worker switches to a database role that reaches only the shared price tables. That guards against mistakes, not against a harmful Python library, because it signs in with the app's own database address.
+- **Turn it off:** set `MARKET_DATA=none`. This also stops price and exchange rate updates elsewhere in the app.
+- **Not here yet:** your own holdings, reviews of them, and news.
+
 ## Test
 
 ```bash
 createdb -U fwc -h localhost fwc_test   # once
 npm run typecheck && npm test
+```
+
+The Python tests need their own database:
+
+```bash
+createdb -U fwc -h localhost fwc_worker_test   # once
+worker/.venv/bin/pip install -r worker/requirements-dev.txt   # once
+TEST_DATABASE_URL=postgres://fwc:fwc@localhost:5432/fwc_worker_test npm run test:worker
 ```
 
 The tests wipe their database, so its name must end in `_test`.
